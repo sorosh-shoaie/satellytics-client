@@ -147,3 +147,38 @@ class TestGetDownloadUrl:
         result = client.get_download_url(42, "2024-03-04")
 
         assert result == {"url": "https://signed.example.com/file"}
+
+
+class TestDownloadFileChunking:
+    def test_download_file_iterates_multiple_chunks(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        class FakeResponse:
+            def iter_content(self, chunk_size: int):
+                return iter([b"first-chunk", b"-second-", b"third"])
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        monkeypatch.setattr(
+            client, "_raw_request", lambda *args, **kwargs: FakeResponse()
+        )
+
+        output = tmp_path / "multi.tif"
+        result = client.download_file(42, "2024-03-04", output)
+
+        assert result == str(output)
+        assert output.read_bytes() == b"first-chunk-second-third"
+
+    def test_download_file_skips_empty_chunks(self, tmp_path, monkeypatch) -> None:
+        class FakeResponse:
+            def iter_content(self, chunk_size: int):
+                return iter([b"before", b"", b"after"])
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        monkeypatch.setattr(
+            client, "_raw_request", lambda *args, **kwargs: FakeResponse()
+        )
+
+        output = tmp_path / "filtered.tif"
+        client.download_file(42, "2024-03-04", output)
+
+        assert output.read_bytes() == b"beforeafter"
