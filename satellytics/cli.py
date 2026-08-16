@@ -7,6 +7,7 @@ import os
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
+from datetime import datetime
 
 import typer
 
@@ -58,7 +59,14 @@ def get_client() -> SatellyticsClient:
 
 def json_print(obj: Any) -> None:
     """Print an object as indented JSON."""
-    print(json.dumps(obj, indent=2, default=str))
+
+    def datetime_handler(obj):
+        if isinstance(obj, datetime):
+            return obj.isoformat()  # Returns ISO 8601 format
+        raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+
+    output = json.dumps(obj, indent=2, default=datetime_handler)
+    print(output)
 
 
 def _as_json(value: Any) -> Any:
@@ -72,13 +80,19 @@ def _as_json(value: Any) -> Any:
     return value
 
 
-def _run_and_print(fn: Any) -> None:
+def _run_and_print(func: Any) -> None:
     """Run a command body and print its result, handling Satellytics errors."""
     try:
-        result = fn()
-        json_print(_as_json(result))
-    except SatellyticsError as exc:
-        print(json.dumps({"error": {"code": exc.code, "message": str(exc)}}))
+        result = func()
+        json_print(result)
+    except SatellyticsError as e:
+        error_payload = {
+            "error": {
+                "code": e.code,
+                "message": e.message,
+            }
+        }
+        json_print(error_payload)
         raise typer.Exit(code=1)
 
 
