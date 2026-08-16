@@ -151,7 +151,9 @@ def me() -> None:
 
     def _run() -> Any:
         client = get_client()
-        return asdict(client.get_current_user())
+        user = client.get_current_user()
+        assert user is not None, "Not authenticated"
+        return asdict(user)
 
     _run_and_print(_run)
 
