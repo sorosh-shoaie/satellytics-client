@@ -6,6 +6,7 @@ import json
 
 import pytest
 import responses
+import requests
 
 from satellytics.client import SatellyticsClient
 
@@ -231,3 +232,28 @@ class TestRawRequestHeaders:
         client.resend_verification("user@example.com")
 
         assert responses.calls[0].request.headers["Content-Type"] == "application/json"
+
+
+class TestParseResponse:
+    def test_json_content_type_returns_dict(self) -> None:
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "application/json"
+        response._content = b'{"ok": true}'
+
+        assert SatellyticsClient._parse_response(response) == {"ok": True}
+
+    def test_non_json_content_type_returns_text(self) -> None:
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "text/plain"
+        response._content = b"plain text"
+
+        assert SatellyticsClient._parse_response(response) == "plain text"
+
+    def test_missing_content_type_returns_text(self) -> None:
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"no content type"
+
+        assert SatellyticsClient._parse_response(response) == "no content type"
