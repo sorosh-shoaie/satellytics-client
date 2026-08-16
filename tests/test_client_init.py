@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-
+import responses
+from satellytics.exceptions import SatellyticsAuthError
 from satellytics.client import DEFAULT_BASE_URL, SatellyticsClient
 
 
@@ -146,3 +147,27 @@ class TestEnsureToken:
 
         assert calls == [("a@example.com", "secret")]
         assert client._token == "token-from-login"
+
+
+class TestGetCurrentUserWithoutCredentials:
+    @responses.activate
+    def test_raises_auth_error_for_401(self, clean_env: None) -> None:
+        responses.get(
+            "https://example.test/api/users/me",
+            json={
+                "error": {
+                    "code": "unauthorized",
+                    "message": "Login required",
+                }
+            },
+            status=401,
+        )
+
+        client = SatellyticsClient(base_url="https://example.test/api")
+
+        with pytest.raises(SatellyticsAuthError) as excinfo:
+            client.get_current_user()
+
+        assert excinfo.value.code == "unauthorized"
+        assert excinfo.value.message == "Login required"
+        assert excinfo.value.status_code == 401
