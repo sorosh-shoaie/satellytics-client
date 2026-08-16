@@ -9,6 +9,7 @@ from datetime import date, datetime
 @dataclass
 class User:
     """A Satellytics user."""
+
     id: int
     email: str
     created_at: datetime
@@ -20,6 +21,7 @@ class User:
 @dataclass
 class ApiKey:
     """A Satellytics API key."""
+
     id: int
     prefix: str
     created_at: datetime
@@ -29,6 +31,7 @@ class ApiKey:
 @dataclass
 class ProcessingRequest:
     """A processing request for the Satellytics API."""
+
     id: int
     status: str  # exploration | selected_for_processing | approved_for_processing | processing | completed | expired
     purpose: str
@@ -45,6 +48,7 @@ class ProcessingRequest:
 @dataclass
 class DownloadJobFile:
     """A file in a download job."""
+
     file_date: date
     filename: str
     size_mb: float
@@ -55,6 +59,7 @@ class DownloadJobFile:
 @dataclass
 class DownloadJob:
     """A download job for the Satellytics API."""
+
     id: int
     request_id: int
     status: str  # pending | running | downloaded | failed | completed | completed_with_errors
