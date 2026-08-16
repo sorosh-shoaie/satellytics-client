@@ -1,0 +1,482 @@
+"""HTTP client for the Satellytics API."""
+
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import fields, is_dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Type, TypeVar, overload
+
+import requests
+from dotenv import load_dotenv
+
+from .exceptions import (
+    SatellyticsAuthError,
+    SatellyticsError,
+    SatellyticsNotFoundError,
+    SatellyticsRateLimitError,
+    SatellyticsServerError,
+    SatellyticsValidationError,
+)
+from .models import ApiKey, DownloadJob, DownloadJobFile, ProcessingRequest, User
+
+T = TypeVar("T")
+load_dotenv()
+
+DEFAULT_BASE_URL = "https://api.satellytics.com/api/v1/"
+CHUNK_SIZE = 8192
+
+_DATETIME_FIELDS = {"created_at", "updated_at", "completed_at"}
+_DATE_FIELDS = {"date_from", "date_to", "file_date"}
+
+
+def _normalize_iso(value: Any) -> str:
+    """Convert date/datetime objects to their ISO string form."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
+
+
+def _parse_datetime(value: str) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _parse_date(value: str) -> date:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    return date.fromisoformat(str(value))
+
+
+@overload
+def _from_dict(cls: Type[T], value: dict[Any, Any]) -> T: ...
+@overload
+def _from_dict(cls: Type[T], value: None) -> None: ...
+@overload
+def _from_dict(cls: Type[T], value: Any) -> Any: ...
+def _from_dict(cls: Type[T], value: Any) -> Any:
+    if not is_dataclass(cls):
+        raise TypeError(f"{cls.__name__} must be a dataclass, got {cls}")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return value
+
+    valid_fields = {f.name for f in fields(cls)}
+    kwargs = {k: v for k, v in value.items() if k in valid_fields}
+    if "files" in valid_fields:
+        kwargs.setdefault("files", [])
+
+    for name in list(kwargs):
+        if name in _DATETIME_FIELDS and kwargs[name] is not None:
+            kwargs[name] = _parse_datetime(kwargs[name])
+        elif name in _DATE_FIELDS and kwargs[name] is not None:
+            kwargs[name] = _parse_date(kwargs[name])
+
+    if "files" in kwargs and isinstance(kwargs["files"], list):
+        kwargs["files"] = [
+            _from_dict(DownloadJobFile, item) if isinstance(item, dict) else item
+            for item in kwargs["files"]
+        ]
+
+    return cls(**kwargs)
+
+
+def _ensure_datetime_formatted(payload: dict) -> dict:
+    """Convert any date/datetime values in a payload to ISO strings."""
+    normalized = {}
+    for key, value in payload.items():
+        if key in _DATE_FIELDS | _DATETIME_FIELDS and value is not None:
+            normalized[key] = _normalize_iso(value)
+        elif isinstance(value, date):
+            normalized[key] = _normalize_iso(value)
+        else:
+            normalized[key] = value
+    return normalized
+
+
+class SatellyticsClient:
+    """Client for the Satellytics API.
+
+    Parameters
+    ----------
+    base_url:
+        API base URL. Defaults to ``SATELLYTICS_BASE_URL`` or the production URL.
+    api_key:
+        Permanent API key starting with ``sat_``. Used directly as a Bearer token.
+    email / password:
+        Credentials used to automatically call :meth:`login` on first request.
+    token:
+        An existing JWT or API token to use directly.
+    """
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        email: str | None = None,
+        password: str | None = None,
+        token: str | None = None,
+    ) -> None:
+        self.base_url = (
+            base_url or os.getenv("SATELLYTICS_BASE_URL") or DEFAULT_BASE_URL
+        ).rstrip("/")
+
+        self._token: str | None = token or api_key or os.getenv("SATELLYTICS_API_TOKEN")
+        self._email: str | None = email or os.getenv("SATELLYTICS_EMAIL")
+        self._password: str | None = password or os.getenv("SATELLYTICS_PASSWORD")
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+    def _build_url(self, path: str) -> str:
+        path = path.lstrip("/")
+        return f"{self.base_url}/{path}" if path else self.base_url
+
+    def _exception_for_status(self, status_code: int) -> type[SatellyticsError]:
+        if status_code == 401:
+            return SatellyticsAuthError
+        if status_code == 429:
+            return SatellyticsRateLimitError
+        if status_code == 404:
+            return SatellyticsNotFoundError
+        if status_code in (400, 422):
+            return SatellyticsValidationError
+        if 500 <= status_code < 600:
+            return SatellyticsServerError
+        return SatellyticsError
+
+    def _raise_for_status(self, response: requests.Response) -> None:
+        if response.status_code < 400:
+            return
+
+        message = response.text or response.reason or "Unknown error"
+        code: str | None = None
+        try:
+            payload = response.json()
+            error = payload.get("error", {}) if isinstance(payload, dict) else {}
+            if isinstance(error, dict):
+                code = error.get("code")
+                message = error.get("message", message)
+        except Exception:
+            pass
+
+        exc_cls = self._exception_for_status(response.status_code)
+        raise exc_cls(message, code=code, status_code=response.status_code)
+
+    def _raw_request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        """Send a request and return the raw ``requests.Response``.
+
+        Any 4xx/5xx response is converted into the appropriate
+        :class:`SatellyticsError` subclass.
+        """
+        url = self._build_url(path)
+        headers = kwargs.pop("headers", {})
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        if kwargs.get("json") is not None:
+            headers.setdefault("Content-Type", "application/json")
+
+        response = requests.request(
+            method=method,
+            url=url,
+            headers=headers,
+            **kwargs,
+        )
+        self._raise_for_status(response)
+        return response
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        """Send a request after ensuring we have a token and parse the body."""
+        self._ensure_token()
+        response = self._raw_request(method, path, **kwargs)
+        return self._parse_response(response)
+
+    def _ensure_token(self) -> None:
+        if not self._token and self._email and self._password:
+            self.login(self._email, self._password)
+
+    @staticmethod
+    def _parse_response(response: requests.Response) -> Any:
+        content_type = response.headers.get("content-type", "")
+        if "application/json" in content_type:
+            return response.json()
+        return response.text
+
+    # ------------------------------------------------------------------
+    # Auth
+    # ------------------------------------------------------------------
+    def signup(self, email: str, password: str) -> Any:
+        """Register a new user."""
+        return self._request(
+            "POST", "/users/signup", json={"email": email, "password": password}
+        )
+
+    def login(self, email: str, password: str) -> Any:
+        """Log in and store the returned token for subsequent requests."""
+        response = self._raw_request(
+            "POST", "/auth/login", json={"email": email, "password": password}
+        )
+        data = self._parse_response(response)
+        if isinstance(data, dict):
+            token = (
+                data.get("token") or data.get("access_token") or data.get("accessToken")
+            )
+            if token:
+                self._token = token
+        self._email = email
+        self._password = password
+        return data
+
+    def verify_email(self, token: str) -> Any:
+        """Verify a user email using a verification token."""
+        return self._request("POST", "/users/verify-email", json={"token": token})
+
+    def resend_verification(self, email: str) -> Any:
+        """Request a new verification email."""
+        return self._request(
+            "POST", "/users/resend-verification", json={"email": email}
+        )
+
+    # ------------------------------------------------------------------
+    # User
+    # ------------------------------------------------------------------
+    def get_current_user(self) -> User | None:
+        """Return the currently authenticated user."""
+        data = self._request("GET", "/users/me")
+        return _from_dict(User, data)
+
+    def update_settings(self, notify_on_approval: bool) -> Any:
+        """Update notification preference for the current user."""
+        return self._request(
+            "PATCH",
+            "/users/me/settings",
+            json={"notify_on_approval": notify_on_approval},
+        )
+
+    # ------------------------------------------------------------------
+    # API Keys
+    # ------------------------------------------------------------------
+    def create_api_key(self) -> ApiKey | None:
+        """Create a new API key and return it including the full key."""
+        data = self._request("POST", "/api-keys/")
+        return _from_dict(ApiKey, data)
+
+    def list_api_keys(self) -> list[ApiKey | None]:
+        """List existing API keys for the current user."""
+        data = self._request("GET", "/api-keys/")
+        if isinstance(data, list):
+            return [_from_dict(ApiKey, item) for item in data]
+        return []
+
+    def revoke_api_key(self, api_key_id: int) -> Any:
+        """Revoke (delete) an API key by ID."""
+        return self._request("DELETE", f"/api-keys/{api_key_id}")
+
+    # ------------------------------------------------------------------
+    # Requests
+    # ------------------------------------------------------------------
+    def create_request(
+        self,
+        purpose: str,
+        area_of_interest: Any,
+        date_from: Any,
+        date_to: Any,
+        band: Any,
+        params: dict | None = None,
+        gapfilling_model: str = "forward_fill",
+        name: str | None = None,
+        email: str | None = None,
+    ) -> ProcessingRequest | None:
+        """Create a new processing request."""
+
+        def _as_list(value: Any) -> list:
+            if value is None:
+                return []
+            return value if isinstance(value, list) else [value]
+
+        payload: dict[str, Any] = {
+            "purpose": purpose,
+            "area_of_interest": _as_list(area_of_interest),
+            "date_from": _normalize_iso(date_from),
+            "date_to": _normalize_iso(date_to),
+            "band": _as_list(band),
+            "params": params if params is not None else {},
+            "gapfilling_model": gapfilling_model,
+        }
+        if name is not None:
+            payload["name"] = name
+        if email is not None:
+            payload["email"] = email
+
+        data = self._request("POST", "/requests/", json=payload)
+        return _from_dict(ProcessingRequest, data)
+
+    def list_requests(self) -> list[ProcessingRequest | None]:
+        """List all processing requests for the current user."""
+        data = self._request("GET", "/requests/")
+        if isinstance(data, list):
+            return [_from_dict(ProcessingRequest, item) for item in data]
+        return []
+
+    def get_request(self, request_id: int) -> ProcessingRequest | None:
+        """Get a single processing request by ID."""
+        data = self._request("GET", f"/requests/{request_id}")
+        return _from_dict(ProcessingRequest, data)
+
+    def update_request(self, request_id: int, **updates: Any) -> Any:
+        """Update a processing request."""
+        body = _ensure_datetime_formatted(updates)
+        data = self._request("PUT", f"/requests/{request_id}", json=body)
+        if isinstance(data, dict):
+            return _from_dict(ProcessingRequest, data)
+        return data
+
+    def delete_request(self, request_id: int) -> Any:
+        """Delete a processing request."""
+        return self._request("DELETE", f"/requests/{request_id}")
+
+    def run_coverage_analysis(self, request_id: int) -> dict:
+        """Run a coverage analysis for a request and return the raw result."""
+        return self._request("GET", f"/requests/{request_id}/coverage-analysis")
+
+    def select_for_processing(self, request_id: int) -> Any:
+        """Mark a request as selected for processing."""
+        return self._request("POST", f"/requests/{request_id}/select-for-processing")
+
+    def submit_for_processing(self, request_id: int) -> Any:
+        """Submit a request for processing."""
+        return self._request("POST", f"/requests/{request_id}/process")
+
+    # ------------------------------------------------------------------
+    # Downloads
+    # ------------------------------------------------------------------
+    def list_available_files(self, request_id: int) -> Any:
+        """Return available files for a processing request."""
+        return self._request("GET", f"/requests/{request_id}/available-files")
+
+    def download_manifest(self, request_id: int, format: str = "json") -> Any:
+        """Return a download manifest for a request."""
+        return self._request(
+            "GET",
+            f"/requests/{request_id}/download",
+            params={"format": format},
+        )
+
+    def download_file(
+        self, request_id: int, date: Any, output_path: str | os.PathLike[str]
+    ) -> str:
+        """Download a specific file for a request to ``output_path``."""
+        date_str = _normalize_iso(date)
+        path = f"/requests/{request_id}/download/{date_str}"
+        response = self._raw_request("GET", path, stream=True)
+
+        output = Path(output_path)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("wb") as fh:
+            for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                if chunk:
+                    fh.write(chunk)
+        return str(output)
+
+    def get_download_url(self, request_id: int, date: Any) -> dict:
+        """Return a signed download URL for a request file."""
+        date_str = _normalize_iso(date)
+        return self._request("GET", f"/requests/{request_id}/download-url/{date_str}")
+
+    # ------------------------------------------------------------------
+    # Download Jobs
+    # ------------------------------------------------------------------
+    def create_download_job(
+        self,
+        request_id: int,
+        date_from: Any = None,
+        date_to: Any = None,
+        filenames: list[str] | None = None,
+    ) -> DownloadJob | None:
+        """Create a download job for a processing request."""
+        payload: dict[str, Any] = {}
+        if date_from is not None:
+            payload["date_from"] = _normalize_iso(date_from)
+        if date_to is not None:
+            payload["date_to"] = _normalize_iso(date_to)
+        if filenames is not None:
+            payload["filenames"] = filenames
+
+        data = self._request(
+            "POST", f"/requests/{request_id}/download-jobs", json=payload
+        )
+        return _from_dict(DownloadJob, data)
+
+    def get_download_job(self, request_id: int, job_id: int) -> DownloadJob | None:
+        """Get a download job by ID."""
+        data = self._request("GET", f"/requests/{request_id}/download-jobs/{job_id}")
+        return _from_dict(DownloadJob, data)
+
+    def list_download_jobs(self, request_id: int) -> list[DownloadJob | None]:
+        """List download jobs for a processing request."""
+        data = self._request("GET", f"/requests/{request_id}/download-jobs")
+        if isinstance(data, list):
+            return [_from_dict(DownloadJob, item) for item in data]
+        return []
+
+    def wait_for_download_job(
+        self,
+        request_id: int,
+        job_id: int,
+        poll_interval: float = 5,
+        timeout: float | None = None,
+    ) -> DownloadJob:
+        """Poll a download job until it reaches a terminal status.
+
+        Terminal statuses are ``completed``, ``failed``, and
+        ``completed_with_errors``.
+        """
+        start = time.monotonic()
+        while True:
+            job = self.get_download_job(request_id, job_id)
+            if job is None:
+                raise SatellyticsError(f"Download job {job_id} not found")
+            if job.status in {"completed", "failed", "completed_with_errors"}:
+                return job
+            if timeout is not None and time.monotonic() - start >= timeout:
+                raise SatellyticsError(
+                    f"Timed out waiting for download job {job_id} to finish"
+                )
+            time.sleep(poll_interval)
+
+    # ------------------------------------------------------------------
+    # Admin
+    # ------------------------------------------------------------------
+    def admin_list_requests(self) -> Any:
+        """List all requests (admin only)."""
+        return self._request("GET", "/admin/")
+
+    def admin_get_audit_logs(self) -> Any:
+        """Retrieve audit logs (admin only)."""
+        return self._request("GET", "/admin/audit-logs")
+
+    def admin_list_expired_requests(self) -> Any:
+        """List expired processing requests (admin only)."""
+        return self._request("GET", "/admin/requests/expired")
+
+    def admin_delete_expired_files(self, request_id: int) -> Any:
+        """Delete expired files for a request (admin only)."""
+        return self._request("DELETE", f"/admin/requests/{request_id}/expired-files")
+
+    def admin_approve_request(self, request_id: int) -> Any:
+        """Approve a request for processing (admin only)."""
+        return self._request("POST", f"/admin/{request_id}/approve")
+
+    def admin_update_user_role(self, user_id: int, role: str) -> Any:
+        """Update a user's role to ``user`` or ``admin`` (admin only)."""
+        return self._request(
+            "PATCH",
+            f"/admin/users/{user_id}/role",
+            json={"role": role},
+        )
