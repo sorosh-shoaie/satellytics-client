@@ -27,9 +27,3 @@ jobs:
 
       - name: Run e2e tests with coverage
         run: uv run pytest tests --cov=src --cov-report=xml --junit-xml=test-results.xml
-
-      - name: Publish test results
-        if: always()
-        uses: EnricoMi/publish-unit-test-result-action@v2
-        with:
-            files: test-results.xml
