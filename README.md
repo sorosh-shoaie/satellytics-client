@@ -53,8 +53,7 @@ satellytics --help
 
 ## Configuration
 
-The client loads environment variables from a `.env` file in the current
-working directory using `python-dotenv`.
+The client loads environment variables from the `.env` automatically via `python-dotenv`.
 
 | Environment variable | Purpose |
 | --- | --- |
@@ -168,11 +167,13 @@ client.update_settings(notify_on_approval=False)
 
 ```python
 created = client.create_api_key()
-print(created.prefix)
-print(created.key)  # full key, only returned on creation
+if created is not None:
+    print(created.prefix)
+    print(created.key)
 
 for key in client.list_api_keys():
-    print(key.id, key.prefix)
+    if key is not None:
+        print(key.id, key.prefix)
 
 client.revoke_api_key(api_key_id=created.id)
 ```
@@ -245,7 +246,7 @@ saved_path = client.download_file(
     date="2024-03-04",
     output_path="downloads/file.tif",
 )
-print(saved_path)  # absolute-ish path echoed by the client
+print(saved_path)  # returns the output path as string - exactly as passed in
 ```
 
 Parent directories are created automatically. The download is streamed in
@@ -404,7 +405,7 @@ All client errors derive from `SatellyticsError`.
 | `SatellyticsNotFoundError` | `404` |
 | `SatellyticsValidationError` | `400`, `422` |
 | `SatellyticsServerError` | `500`-`599` |
-| `SatellyticsError` | Any other 4xx/5xx status |
+| `SatellyticsError` | Any other 4xx status |
 
 Each exception exposes:
 
@@ -653,7 +654,7 @@ pull request. The workflow is defined in `.github/workflows/ci.yml`.
 ├── pyproject.toml           # Project metadata and tooling configuration
 ├── uv.lock                  # Locked dependency graph for uv
 ├── satellytics/
-│   ├── __init__.py          # Package marker (currently no re-exports)
+│   ├── __init__.py          # Public package re-exports
 │   ├── auth.py              # CLI token storage helpers
 │   ├── cli.py               # Typer CLI application
 │   ├── client.py            # HTTP client
