@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import fields, is_dataclass
-from datetime import date, datetime
+from datetime import datetime, date
 from pathlib import Path
 from typing import Any, Type, TypeVar, overload
 
@@ -41,13 +41,13 @@ def _normalize_iso(value: Any) -> str:
     return str(value)
 
 
-def _parse_datetime(value: str) -> datetime:
+def _parse_datetime(value: str | datetime) -> datetime:
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
-def _parse_date(value: str) -> date:
+def _parse_date(value: str | date) -> date:
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
     return date.fromisoformat(str(value))

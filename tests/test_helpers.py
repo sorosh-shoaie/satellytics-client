@@ -21,6 +21,8 @@ from satellytics.models import (
     User,
 )
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # _normalize_iso
 # ---------------------------------------------------------------------------
@@ -73,6 +75,10 @@ class TestParseDatetime:
         parsed = _parse_datetime(iso_string)
         assert parsed == value
 
+    def test_datetime_object_is_returned_unchanged(self) -> None:
+        value = datetime(2024, 1, 15, 10, 30)
+        assert _parse_datetime(value) is value
+
 
 # ---------------------------------------------------------------------------
 # _parse_date
@@ -88,6 +94,16 @@ class TestParseDate:
         iso_string = value.isoformat()
         parsed = _parse_datetime(iso_string)
         assert parsed.date() == value
+
+    def test_date_object_is_returned_unchanged(self) -> None:
+        value = date(2024, 1, 15)
+        assert _parse_date(value) is value
+
+    def test_datetime_instance_raises_value_error(self) -> None:
+        # _parse_date deliberately returns date objects unchanged, but a
+        # datetime is not a date (and must not be silently converted).
+        with pytest.raises(ValueError):
+            _parse_date(datetime(2024, 1, 15, 10, 30))
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +239,10 @@ class TestFromDict:
         )
         assert job.files == [sentinel]
 
+    def test_non_dataclass_cls_raises_type_error(self) -> None:
+        with pytest.raises(TypeError, match="must be a dataclass"):
+            _from_dict(int, {"anything": 1})
+
 
 # ---------------------------------------------------------------------------
 # _ensure_datetime_formatted
@@ -271,3 +291,10 @@ class TestEnsureDatetimeFormatted:
         assert "date_from" in _DATE_FIELDS
         assert "date_to" in _DATE_FIELDS
         assert "file_date" in _DATE_FIELDS
+
+    def test_nested_list_values_are_not_normalized(self) -> None:
+        """Document that formatting is shallow — only top-level values."""
+        dt = datetime(2024, 2, 3, 4, 5, 6)
+        result = _ensure_datetime_formatted({"dates": [dt]})
+        assert result == {"dates": [dt]}
+        assert result["dates"][0] is dt
