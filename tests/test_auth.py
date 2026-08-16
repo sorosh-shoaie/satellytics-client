@@ -8,7 +8,7 @@ import pytest
 import responses
 import requests
 
-from satellytics.client import SatellyticsClient
+from satellytics.client import SatellyticsClient, SatellyticsAuthError
 
 BASE_URL = "https://example.test/api"
 
@@ -257,3 +257,26 @@ class TestParseResponse:
         response._content = b"no content type"
 
         assert SatellyticsClient._parse_response(response) == "no content type"
+
+    @responses.activate
+    def test_login_propagates_error_response(self) -> None:
+        responses.post(
+            f"{BASE_URL}/auth/login",
+            json={
+                "error": {
+                    "code": "invalid_credentials",
+                    "message": "Wrong password",
+                }
+            },
+            status=401,
+        )
+
+        client = SatellyticsClient(base_url=BASE_URL)
+
+        with pytest.raises(SatellyticsAuthError) as excinfo:
+            client.login("user@example.com", "wrong")
+
+        assert client._token is None
+        assert excinfo.value.code == "invalid_credentials"
+        assert excinfo.value.message == "Wrong password"
+        assert excinfo.value.status_code == 401
