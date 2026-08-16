@@ -1,0 +1,443 @@
+"""Typer CLI for the Satellytics API."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, is_dataclass
+from pathlib import Path
+from typing import Any
+from datetime import datetime
+
+import typer
+
+from .client import SatellyticsClient
+from .exceptions import SatellyticsError
+
+app = typer.Typer()
+api_keys_app = typer.Typer(help="Manage API keys.")
+requests_app = typer.Typer(help="Manage processing requests.")
+downloads_app = typer.Typer(help="Download files and manifests.")
+download_jobs_app = typer.Typer(help="Manage download jobs.")
+app.add_typer(api_keys_app, name="api-keys")
+app.add_typer(requests_app, name="requests")
+app.add_typer(downloads_app, name="download")
+app.add_typer(download_jobs_app, name="download-jobs")
+
+CONFIG_DIR = Path.home() / ".satellytics"
+CONFIG_PATH = CONFIG_DIR / "config.json"
+
+
+def _get_config() -> dict[str, Any]:
+    """Return the CLI config file contents, or an empty dict if missing."""
+    try:
+        if CONFIG_PATH.exists():
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, OSError):
+        pass
+    return {}
+
+
+def get_client() -> SatellyticsClient:
+    """Build a client from environment variables or the persisted config."""
+    token = os.getenv("SATELLYTICS_API_TOKEN")
+    email = os.getenv("SATELLYTICS_EMAIL")
+    password = os.getenv("SATELLYTICS_PASSWORD")
+
+    if token:
+        return SatellyticsClient(token=token)
+    if email and password:
+        return SatellyticsClient(email=email, password=password)
+
+    config_token = _get_config().get("token")
+    if isinstance(config_token, str) and config_token:
+        return SatellyticsClient(token=config_token)
+
+    return SatellyticsClient()
+
+
+def json_print(obj: Any) -> None:
+    """Print an object as indented JSON."""
+
+    def datetime_handler(obj):
+        if isinstance(obj, datetime):
+            return obj.isoformat()  # Returns ISO 8601 format
+        raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+
+    output = json.dumps(obj, indent=2, default=datetime_handler)
+    print(output)
+
+
+def _as_json(value: Any) -> Any:
+    """Recursively convert dataclass instances to JSON-friendly dicts."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    if isinstance(value, list):
+        return [_as_json(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _as_json(item) for key, item in value.items()}
+    return value
+
+
+def _run_and_print(func: Any) -> None:
+    """Run a command body and print its result, handling Satellytics errors."""
+    try:
+        result = func()
+        json_print(result)
+    except SatellyticsError as e:
+        error_payload = {
+            "error": {
+                "code": e.code,
+                "message": e.message,
+            }
+        }
+        json_print(error_payload)
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def login(
+    email: str = typer.Option(..., "--email", help="Account email"),
+    password: str = typer.Option(..., "--password", help="Account password"),
+) -> None:
+    """Log in and store the returned token."""
+
+    def _run() -> Any:
+        client = SatellyticsClient(email=email, password=password)
+        data = client.login(email, password)
+
+        token = getattr(client, "token", None) or getattr(client, "_token", None)
+        if token:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            CONFIG_PATH.write_text(
+                json.dumps({"token": token}, indent=2),
+                encoding="utf-8",
+            )
+        return data
+
+    _run_and_print(_run)
+
+
+@app.command()
+def signup(
+    email: str = typer.Option(..., "--email", help="Account email"),
+    password: str = typer.Option(..., "--password", help="Account password"),
+) -> None:
+    """Register a new user."""
+
+    def _run() -> Any:
+        client = SatellyticsClient()
+        return client.signup(email, password)
+
+    _run_and_print(_run)
+
+
+@app.command()
+def verify_email(
+    token: str = typer.Option(..., "--token", help="Verification token"),
+) -> None:
+    """Verify a user email with a verification token."""
+
+    def _run() -> Any:
+        client = SatellyticsClient()
+        return client.verify_email(token)
+
+    _run_and_print(_run)
+
+
+@app.command()
+def resend_verification(
+    email: str = typer.Option(..., "--email", help="Account email"),
+) -> None:
+    """Request a new verification email."""
+
+    def _run() -> Any:
+        client = SatellyticsClient()
+        return client.resend_verification(email)
+
+    _run_and_print(_run)
+
+
+@app.command()
+def me() -> None:
+    """Show the current authenticated user."""
+
+    def _run() -> Any:
+        client = get_client()
+        user = client.get_current_user()
+        assert user is not None, "Not authenticated"
+        return asdict(user)
+
+    _run_and_print(_run)
+
+
+@app.command()
+def update_settings(
+    notify_on_approval: bool = typer.Option(
+        ..., "--notify-on-approval", help="Enable approval notifications"
+    ),
+) -> None:
+    """Update the current user's notification settings."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.update_settings(notify_on_approval)
+
+    _run_and_print(_run)
+
+
+# ---------------------------------------------------------------------------
+# API keys
+# ---------------------------------------------------------------------------
+@api_keys_app.command()
+def create() -> None:  # noqa: F811, type: ignore[no-redef]
+    """Create a new API key."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.create_api_key()
+
+    _run_and_print(_run)
+
+
+@api_keys_app.command("list")
+def list_api_keys() -> None:
+    """List API keys for the current user."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.list_api_keys()
+
+    _run_and_print(_run)
+
+
+@api_keys_app.command()
+def revoke(
+    id: int = typer.Option(..., "--id", help="API key ID to revoke"),
+) -> None:
+    """Revoke an API key by ID."""
+
+    def _run() -> Any:
+        client = get_client()
+        client.revoke_api_key(id)
+        return {"success": True}
+
+    _run_and_print(_run)
+
+
+# ---------------------------------------------------------------------------
+# Requests
+# ---------------------------------------------------------------------------
+@requests_app.command()
+def create(  # noqa: F811, type: ignore[no-redef]
+    purpose: str = typer.Option(..., "--purpose", help="Request purpose"),
+    tile: str = typer.Option(..., "--tile", help="Area of interest tile"),
+    date_from: str = typer.Option(..., "--date-from", help="Start date"),
+    date_to: str = typer.Option(..., "--date-to", help="End date"),
+    band: str = typer.Option(..., "--band", help="Band to request"),
+) -> None:
+    """Create a new processing request."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.create_request(
+            purpose=purpose,
+            area_of_interest=[tile],
+            date_from=date_from,
+            date_to=date_to,
+            band=[band],
+        )
+
+    _run_and_print(_run)
+
+
+@requests_app.command("list")
+def list_requests() -> None:
+    """List processing requests for the current user."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.list_requests()
+
+    _run_and_print(_run)
+
+
+@requests_app.command()
+def get(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Get a processing request by ID."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.get_request(id)
+
+    _run_and_print(_run)
+
+
+@requests_app.command()
+def update(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    purpose: str | None = typer.Option(
+        None, "--purpose", help="New purpose for the request"
+    ),
+) -> None:
+    """Update a processing request."""
+
+    def _run() -> Any:
+        client = get_client()
+        if purpose is not None:
+            return client.update_request(id, purpose=purpose)
+        return client.update_request(id)
+
+    _run_and_print(_run)
+
+
+@requests_app.command()
+def delete(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Delete a processing request."""
+
+    def _run() -> Any:
+        client = get_client()
+        client.delete_request(id)
+        return {"success": True}
+
+    _run_and_print(_run)
+
+
+@requests_app.command()
+def coverage(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Run a coverage analysis for a request."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.run_coverage_analysis(id)
+
+    _run_and_print(_run)
+
+
+@requests_app.command()
+def select(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Select a request for processing."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.select_for_processing(id)
+
+    _run_and_print(_run)
+
+
+@requests_app.command()
+def process(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Submit a request for processing."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.submit_for_processing(id)
+
+    _run_and_print(_run)
+
+
+# ---------------------------------------------------------------------------
+# Downloads
+# ---------------------------------------------------------------------------
+@downloads_app.command("manifest")
+def download_manifest(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    format: str = typer.Option("json", "--format", help="Manifest format"),
+) -> None:
+    """Return a download manifest for a request."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.download_manifest(id, format=format)
+
+    _run_and_print(_run)
+
+
+@downloads_app.command("file")
+def download_file(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    date: str = typer.Option(..., "--date", help="File date (ISO format)"),
+    output: str = typer.Option(..., "--output", help="Output file path"),
+) -> None:
+    """Download a request file to a local output path."""
+
+    def _run() -> Any:
+        client = get_client()
+        result = client.download_file(id, date, output_path=output)
+        return {"downloaded": result}
+
+    _run_and_print(_run)
+
+
+@downloads_app.command("url")
+def download_url(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    date: str = typer.Option(..., "--date", help="File date (ISO format)"),
+) -> None:
+    """Return a signed download URL for a request file."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.get_download_url(id, date)
+
+    _run_and_print(_run)
+
+
+# ---------------------------------------------------------------------------
+# Download Jobs
+# ---------------------------------------------------------------------------
+@download_jobs_app.command()
+def create(  # noqa: F811, type: ignore[no-redef]
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    date_from: str = typer.Option(..., "--date-from", help="Start date"),
+    date_to: str = typer.Option(..., "--date-to", help="End date"),
+) -> None:
+    """Create a download job for a request."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.create_download_job(id, date_from=date_from, date_to=date_to)
+
+    _run_and_print(_run)
+
+
+@download_jobs_app.command()
+def status(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    job_id: int = typer.Option(..., "--job-id", help="Download job ID"),
+) -> None:
+    """Get a download job by ID."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.get_download_job(id, job_id)
+
+    _run_and_print(_run)
+
+
+@download_jobs_app.command("list")
+def list_download_jobs(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """List download jobs for a request."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.list_download_jobs(id)
+
+    _run_and_print(_run)
+
+
+if __name__ == "__main__":
+    app()
