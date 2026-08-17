@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 
 
@@ -39,9 +39,9 @@ class ProcessingRequest:
     date_from: date
     date_to: date
     band: list[str]
-    params: dict
-    gapfilling_model: str
-    created_at: datetime
+    params: dict = field(default_factory=dict)
+    gapfilling_model: str | None = "forward_fill"
+    created_at: datetime | None = None
     completed_at: datetime | None = None
 
 
