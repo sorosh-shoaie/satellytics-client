@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import dataclasses
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
-from datetime import datetime
+from datetime import datetime, date
 
 import typer
 
@@ -60,12 +61,14 @@ def get_client() -> SatellyticsClient:
 def json_print(obj: Any) -> None:
     """Print an object as indented JSON."""
 
-    def datetime_handler(obj):
-        if isinstance(obj, datetime):
-            return obj.isoformat()  # Returns ISO 8601 format
-        raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+    def default_handler(o):
+        if isinstance(o, (datetime, date)):
+            return o.isoformat()  # ISO 8601 format
+        if dataclasses.is_dataclass(o):
+            return dataclasses.asdict(o)
+        raise TypeError(f"Object of type {type(o)} is not JSON serializable")
 
-    output = json.dumps(obj, indent=2, default=datetime_handler)
+    output = json.dumps(obj, indent=2, default=default_handler)
     print(output)
 
 
