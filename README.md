@@ -8,7 +8,7 @@ for interacting with the same API without writing Python.
 - **Project name:** `satellytics-client`
 - **Import package:** `satellytics`
 - **CLI entry point:** `satellytics`
-- **Default API base URL:** `https://api.satellytics.com/api/v1/`
+- **Default API base URL:** `https://api.satellytics.com/api/`
 - **Requires Python:** `>=3.9`
 
 ---
@@ -57,7 +57,7 @@ The client loads environment variables from the `.env` automatically via `python
 
 | Environment variable | Purpose |
 | --- | --- |
-| `SATELLYTICS_BASE_URL` | API base URL. Defaults to `https://api.satellytics.com/api/v1/` |
+| `SATELLYTICS_BASE_URL` | API base URL. Defaults to `https://api.satellytics.com/api/` |
 | `SATELLYTICS_API_TOKEN` | JWT or API token used as a bearer token |
 | `SATELLYTICS_EMAIL` | Account email used for automatic login |
 | `SATELLYTICS_PASSWORD` | Account password used for automatic login |
@@ -66,7 +66,7 @@ Example `.env` file:
 
 ```dotenv
 # .env
-SATELLYTICS_BASE_URL=https://api.satellytics.com/api/v1/
+SATELLYTICS_BASE_URL=https://api.satellytics.com/api/
 SATELLYTICS_API_TOKEN=your-token-here
 ```
 
@@ -114,7 +114,7 @@ client = SatellyticsClient()
 
 # Or configure explicitly
 client = SatellyticsClient(
-    base_url="https://api.satellytics.com/api/v1/",
+    base_url="https://api.satellytics.com/api/",
     token="jwt-or-api-token",
 )
 
