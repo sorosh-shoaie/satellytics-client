@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .exceptions import SatellyticsError
+
 CONFIG_DIR = Path.home() / ".satellytics"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 
@@ -27,8 +29,11 @@ def load_config() -> dict[str, Any]:
 
 def save_config(data: dict[str, Any]) -> None:
     """Persist the CLI config file."""
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError as exc:
+        raise SatellyticsError(f"Could not write config file at {CONFIG_PATH}") from exc
 
 
 def save_token(token: str) -> None:

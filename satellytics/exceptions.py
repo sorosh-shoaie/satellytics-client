@@ -36,3 +36,7 @@ class SatellyticsValidationError(SatellyticsError):
 
 class SatellyticsServerError(SatellyticsError):
     """Raised when the API returns a 5xx error."""
+
+
+class SatellyticsConnectionError(SatellyticsError):
+    """Raised when the API cannot be reached or the connection fails."""

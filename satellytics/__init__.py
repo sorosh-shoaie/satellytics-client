@@ -8,6 +8,7 @@ from .exceptions import (
     SatellyticsRateLimitError,
     SatellyticsServerError,
     SatellyticsValidationError,
+    SatellyticsConnectionError,
 )
 from .models import ApiKey, DownloadJob, DownloadJobFile, ProcessingRequest, User
 
@@ -19,6 +20,7 @@ __all__ = [
     "SatellyticsRateLimitError",
     "SatellyticsServerError",
     "SatellyticsValidationError",
+    "SatellyticsConnectionError",
     "ApiKey",
     "DownloadJob",
     "DownloadJobFile",

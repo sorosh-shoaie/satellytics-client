@@ -19,6 +19,7 @@ from .exceptions import (
     SatellyticsRateLimitError,
     SatellyticsServerError,
     SatellyticsValidationError,
+    SatellyticsConnectionError,
 )
 from .models import ApiKey, DownloadJob, DownloadJobFile, ProcessingRequest, User
 
@@ -60,6 +61,14 @@ def _from_dict(cls: Type[T], value: None) -> None: ...
 @overload
 def _from_dict(cls: Type[T], value: Any) -> Any: ...
 def _from_dict(cls: Type[T], value: Any) -> Any:
+    """
+
+    Notes:
+    -----
+    When the API response is missing required model fields, or has unexpected types,
+    cls(**kwargs) raises TypeError/ValueError. This converts those into your
+    SatellyticsValidationError, so callers only need except SatellyticsError.
+    """
     if not is_dataclass(cls):
         raise TypeError(f"{cls.__name__} must be a dataclass, got {cls}")
     if value is None:
@@ -84,7 +93,12 @@ def _from_dict(cls: Type[T], value: Any) -> Any:
             for item in kwargs["files"]
         ]
 
-    return cls(**kwargs)
+    try:
+        return cls(**kwargs)
+    except (TypeError, ValueError) as exc:
+        raise SatellyticsValidationError(
+            f"Failed to parse API response into {cls.__name__}"
+        ) from exc
 
 
 def _ensure_datetime_formatted(payload: dict) -> dict:
@@ -174,6 +188,12 @@ class SatellyticsClient:
 
         Any 4xx/5xx response is converted into the appropriate
         :class:`SatellyticsError` subclass.
+
+        Notes:
+        ----------
+        Everything raising out of the client derives from SatellyticsError, so
+        callers — including your CLI — only need one except SatellyticsError to
+        avoid tracebacks.
         """
         url = self._build_url(path)
         headers = kwargs.pop("headers", {})
@@ -182,12 +202,30 @@ class SatellyticsClient:
         if kwargs.get("json") is not None:
             headers.setdefault("Content-Type", "application/json")
 
-        response = requests.request(
-            method=method,
-            url=url,
-            headers=headers,
-            **kwargs,
-        )
+        try:
+            response = requests.request(
+                method=method,
+                url=url,
+                headers=headers,
+                **kwargs,
+            )
+        except requests.exceptions.ConnectionError as exc:
+            raise SatellyticsConnectionError(
+                f"Could not connect to {self.base_url}"
+            ) from exc
+        except requests.exceptions.Timeout as exc:
+            raise SatellyticsConnectionError(
+                f"Request timed out while contacting {self.base_url}"
+            ) from exc
+        except requests.exceptions.SSLError as exc:
+            raise SatellyticsConnectionError(
+                f"SSL error while contacting {self.base_url}"
+            ) from exc
+        except requests.exceptions.RequestException as exc:
+            raise SatellyticsConnectionError(
+                f"Request failed while contacting {self.base_url}"
+            ) from exc
+
         self._raise_for_status(response)
         return response
 
@@ -203,9 +241,19 @@ class SatellyticsClient:
 
     @staticmethod
     def _parse_response(response: requests.Response) -> Any:
+        """
+
+        Notes:
+        ---------
+        response.json() raises ValueError on malformed JSON. Returning response.text
+        keeps behavior consistent with _raise_for_status() instead of leaking traceback.
+        """
         content_type = response.headers.get("content-type", "")
         if "application/json" in content_type:
-            return response.json()
+            try:
+                return response.json()
+            except ValueError:
+                return response.text
         return response.text
 
     # ------------------------------------------------------------------
