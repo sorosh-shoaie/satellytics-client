@@ -84,18 +84,36 @@ def _as_json(value: Any) -> Any:
 
 
 def _run_and_print(func: Any) -> None:
-    """Run a command body and print its result, handling Satellytics errors."""
+    """
+    Run a command body and print its result, handling client errors.
+
+    Notes:
+    -----
+    Using this exception will be the CLI's final safety net. Even if something slips
+    through the client, users see clean JSON instead of a full traceback.
+    """
     try:
         result = func()
         json_print(result)
     except SatellyticsError as e:
-        error_payload = {
-            "error": {
-                "code": e.code,
-                "message": e.message,
+        json_print(
+            {
+                "error": {
+                    "code": e.code,
+                    "message": e.message,
+                }
             }
-        }
-        json_print(error_payload)
+        )
+        raise typer.Exit(code=1)
+    except Exception:
+        json_print(
+            {
+                "error": {
+                    "code": "internal_error",
+                    "message": "An unexpected error occurred",
+                }
+            }
+        )
         raise typer.Exit(code=1)
 
 
@@ -169,7 +187,8 @@ def me() -> None:
     def _run() -> Any:
         client = get_client()
         user = client.get_current_user()
-        assert user is not None, "Not authenticated"
+        if user is None:
+            raise SatellyticsError("Not authenticated")
         return asdict(user)
 
     _run_and_print(_run)
