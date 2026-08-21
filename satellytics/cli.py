@@ -68,8 +68,12 @@ def json_print(obj: Any) -> None:
             return dataclasses.asdict(o)
         raise TypeError(f"Object of type {type(o)} is not JSON serializable")
 
-    output = json.dumps(obj, indent=2, default=default_handler)
-    print(output)
+    # If it's a dict with only a "message" key, print just the message
+    if isinstance(obj, dict) and "message" in obj:
+        print(obj["message"])
+    else:
+        output = json.dumps(obj, indent=2, default=default_handler, ensure_ascii=False)
+        print(output)
 
 
 def _as_json(value: Any) -> Any:
@@ -142,6 +146,7 @@ def login(
 
 @app.command()
 def signup(
+    name: str = typer.Option(..., "--name", help="Full name"),
     email: str = typer.Option(..., "--email", help="Account email"),
     password: str = typer.Option(..., "--password", help="Account password"),
 ) -> None:
@@ -149,7 +154,7 @@ def signup(
 
     def _run() -> Any:
         client = SatellyticsClient()
-        return client.signup(email, password)
+        return client.signup(email=email, password=password, name=name)
 
     _run_and_print(_run)
 

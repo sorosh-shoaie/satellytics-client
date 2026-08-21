@@ -118,12 +118,13 @@ class TestSignup:
         )
 
         client = SatellyticsClient(base_url=BASE_URL, token="test-token")
-        data = client.signup("user@example.com", "secret")
+        data = client.signup("user@example.com", "secret", "beswarda")
 
         assert data == {"id": 1}
         assert _json_payload(responses.calls) == {
             "email": "user@example.com",
             "password": "secret",
+            "name": "beswarda",
         }
         assert (
             responses.calls[0].request.headers["Authorization"] == "Bearer test-token"
@@ -147,7 +148,7 @@ class TestSignup:
             email="user@example.com",
             password="secret",
         )
-        data = client.signup("user@example.com", "secret")
+        data = client.signup("user@example.com", "secret", "beswarda")
 
         assert data == {"id": 1}
         assert client._token == "auto-token"
