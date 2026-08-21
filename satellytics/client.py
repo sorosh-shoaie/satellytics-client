@@ -259,10 +259,16 @@ class SatellyticsClient:
     # ------------------------------------------------------------------
     # Auth
     # ------------------------------------------------------------------
-    def signup(self, email: str, password: str) -> Any:
+    def signup(self, email: str, password: str, name: str) -> Any:
         """Register a new user."""
         return self._request(
-            "POST", "/users/signup", json={"email": email, "password": password}
+            "POST",
+            "/users/signup",
+            json={
+                "email": email,
+                "password": password,
+                "name": name,
+            },
         )
 
     def login(self, email: str, password: str) -> Any:

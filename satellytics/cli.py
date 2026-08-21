@@ -142,6 +142,7 @@ def login(
 
 @app.command()
 def signup(
+    name: str = typer.Option(..., "--name", help="Full name"),
     email: str = typer.Option(..., "--email", help="Account email"),
     password: str = typer.Option(..., "--password", help="Account password"),
 ) -> None:
@@ -149,7 +150,7 @@ def signup(
 
     def _run() -> Any:
         client = SatellyticsClient()
-        return client.signup(email, password)
+        return client.signup(email=email, password=password, name=name)
 
     _run_and_print(_run)
 
