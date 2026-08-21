@@ -26,7 +26,7 @@ from .models import ApiKey, DownloadJob, DownloadJobFile, ProcessingRequest, Use
 T = TypeVar("T")
 load_dotenv()
 
-DEFAULT_BASE_URL = "https://api.satellytics.eu/api/"
+DEFAULT_BASE_URL = os.getenv("DEFAULT_BASE_URL", "https://api.satellytics.eu/api/")
 CHUNK_SIZE = 8192
 
 _DATETIME_FIELDS = {"created_at", "updated_at", "completed_at"}
