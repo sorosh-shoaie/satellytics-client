@@ -68,8 +68,12 @@ def json_print(obj: Any) -> None:
             return dataclasses.asdict(o)
         raise TypeError(f"Object of type {type(o)} is not JSON serializable")
 
-    output = json.dumps(obj, indent=2, default=default_handler)
-    print(output)
+    # If it's a dict with only a "message" key, print just the message
+    if isinstance(obj, dict) and "message" in obj:
+        print(obj["message"])
+    else:
+        output = json.dumps(obj, indent=2, default=default_handler, ensure_ascii=False)
+        print(output)
 
 
 def _as_json(value: Any) -> Any:
