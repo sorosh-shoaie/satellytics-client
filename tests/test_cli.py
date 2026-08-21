@@ -300,7 +300,7 @@ class TestLoginCommand:
         cli.login(email="user@example.com", password="secret")
 
         captured = capsys.readouterr()
-        assert json.loads(captured.out) == {"message": "ok"}
+        assert captured.out.strip() == "ok"
 
         _, config_path = isolated_cli_config
         assert not config_path.exists()
