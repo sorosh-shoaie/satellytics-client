@@ -11,13 +11,20 @@ import pytest
 import responses
 import typer
 
+import satellytics.auth as auth_module
 import satellytics.cli as cli
 from satellytics.exceptions import SatellyticsError
 
 
 @pytest.fixture
 def isolated_cli_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Point the CLI config path at an isolated temp directory."""
+    """Point the auth module's config path at an isolated temp directory.
+
+    The CLI no longer owns CONFIG_DIR/CONFIG_PATH; save_token()/load_token()
+    live in satellytics.auth and resolve them there, so that is what must be
+    patched. Without this, tests would touch the developer's real
+    ~/.satellytics/config.json.
+    """
     config_dir = tmp_path / ".satellytics"
     config_path = config_dir / "config.json"
 
@@ -25,8 +32,8 @@ def isolated_cli_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # without having to call save_config() first.
     config_dir.mkdir(parents=True, exist_ok=True)
 
-    monkeypatch.setattr(cli, "CONFIG_DIR", config_dir)
-    monkeypatch.setattr(cli, "CONFIG_PATH", config_path)
+    monkeypatch.setattr(auth_module, "CONFIG_DIR", config_dir)
+    monkeypatch.setattr(auth_module, "CONFIG_PATH", config_path)
 
     return config_dir, config_path
 
@@ -145,40 +152,6 @@ class TestRunAndPrint:
                 "code": "E123",
                 "message": "boom",
             }
-        }
-
-
-# ---------------------------------------------------------------------------
-# _get_config
-# ---------------------------------------------------------------------------
-
-
-class TestGetConfig:
-    def test_returns_empty_dict_when_file_missing(self, isolated_cli_config) -> None:
-        assert cli._get_config() == {}
-
-    def test_returns_empty_dict_on_invalid_json(self, isolated_cli_config) -> None:
-        _, config_path = isolated_cli_config
-        config_path.write_text("{invalid json", encoding="utf-8")
-
-        assert cli._get_config() == {}
-
-    def test_returns_empty_dict_when_json_not_a_dict(self, isolated_cli_config) -> None:
-        _, config_path = isolated_cli_config
-        config_path.write_text("[1, 2, 3]", encoding="utf-8")
-
-        assert cli._get_config() == {}
-
-    def test_parses_valid_dict(self, isolated_cli_config) -> None:
-        _, config_path = isolated_cli_config
-        config_path.write_text(
-            json.dumps({"token": "abc", "email": "a@example.com"}),
-            encoding="utf-8",
-        )
-
-        assert cli._get_config() == {
-            "token": "abc",
-            "email": "a@example.com",
         }
 
 

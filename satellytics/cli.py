@@ -30,9 +30,11 @@ app.add_typer(download_jobs_app, name="download-jobs")
 
 
 def _resolve_password(password: str | None, password_stdin: bool) -> str:
-    if password_stdin:
+    # Guard against non-str / non-bool values: when a Typer command is called
+    # directly in tests, unpassed options arrive as OptionInfo instances.
+    if password_stdin is True:
         return sys.stdin.readline().rstrip("\n")
-    if password:
+    if isinstance(password, str) and password:
         return password
     env = os.getenv("SATELLYTICS_PASSWORD")
     if env:
