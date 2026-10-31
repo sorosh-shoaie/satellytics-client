@@ -8,7 +8,7 @@ for interacting with the same API without writing Python.
 - **Project name:** `satellytics-client`
 - **Import package:** `satellytics`
 - **CLI entry point:** `satellytics`
-- **Default API base URL:** `https://api.satellytics.com/api/`
+- **Default API base URL:** `https://api.satellytics.eu/api/v1/`
 - **Requires Python:** `>=3.9`
 
 ---
@@ -57,16 +57,16 @@ The client loads environment variables from the `.env` automatically via `python
 
 | Environment variable | Purpose |
 | --- | --- |
-| `SATELLYTICS_BASE_URL` | API base URL. Defaults to `https://api.satellytics.com/api/` |
+| `SATELLYTICS_BASE_URL` | API base URL. Must be `https://` (plain `http://` is accepted only for `localhost`). Defaults to `https://api.satellytics.eu/api/v1/` |
 | `SATELLYTICS_API_TOKEN` | JWT or API token used as a bearer token |
 | `SATELLYTICS_EMAIL` | Account email used for automatic login |
-| `SATELLYTICS_PASSWORD` | Account password used for automatic login |
+| `SATELLYTICS_PASSWORD` | Account password used for automatic login (prefer `--password-stdin` for the CLI) |
 
 Example `.env` file:
 
 ```dotenv
 # .env
-SATELLYTICS_BASE_URL=https://api.satellytics.com/api/
+SATELLYTICS_BASE_URL=https://api.satellytics.eu/api/v1/
 SATELLYTICS_API_TOKEN=your-token-here
 ```
 
@@ -77,6 +77,15 @@ Or use email/password authentication:
 SATELLYTICS_EMAIL=you@example.com
 SATELLYTICS_PASSWORD=your-password
 ```
+
+### Security notes
+
+- The client refuses to start against a non-`https://` base URL (except `localhost`), so bearer tokens and passwords are never sent in cleartext.
+- The CLI stores its token at `~/.satellytics/config.json` with mode `0600` and the containing directory with `0700`. Treat that file as a credential.
+- Access tokens are short-lived (15 minutes by default). The client rotates the refresh token automatically when a 401 is returned, so long-running downloads and job polling do not fail mid-transfer.
+- Passwords are not retained in memory after a successful `login()`.
+- Signed download URLs are bearer-equivalent: anyone holding one can fetch the file. Do not paste them into tickets, chat, or CI logs.
+
 
 ### Precedence
 
@@ -114,7 +123,7 @@ client = SatellyticsClient()
 
 # Or configure explicitly
 client = SatellyticsClient(
-    base_url="https://api.satellytics.com/api/",
+    base_url="https://api.satellytics.eu/api/v1/",
     token="jwt-or-api-token",
 )
 
@@ -140,7 +149,7 @@ from satellytics import SatellyticsClient
 client = SatellyticsClient()
 
 # Register a new account
-client.signup("you@example.com", "your-password")
+client.signup("you@example.com", "your-password", "your-name")
 
 # Log in; the returned token is stored on the client automatically
 client.login("you@example.com", "your-password")
@@ -185,7 +194,7 @@ from datetime import date
 
 request = client.create_request(
     purpose="Agricultural monitoring",
-    area_of_interest=["POLYGON((...))"],
+    area_of_interest=["T33UXP"],   # Sentinel-2 tile ID, not WKT
     date_from=date(2024, 1, 1),
     date_to="2024-12-31",
     band=["B02", "B03", "B04", "B08"],
@@ -253,6 +262,8 @@ Parent directories are created automatically. The download is streamed in
 8 KiB chunks.
 
 ### Get a signed download URL
+
+The URL is a presigned cloud-storage link valid for **24 hours** and scoped to a single file. It is bearer-equivalent — treat it like a password.
 
 ```python
 info = client.get_download_url(42, "2024-03-04")
@@ -396,7 +407,7 @@ Download-job statuses:
 
 ## Errors
 
-All client errors derive from `SatellyticsError`.
+All client errors derive from `SatellyticsError`. If the access token expires and no refresh token is available, calls raise `SatellyticsAuthError`. Log in again to obtain a fresh token.
 
 | Exception | HTTP status |
 | --- | --- |
@@ -466,6 +477,7 @@ Subcommand groups:
 
 ```bash
 satellytics signup \
+  --name "Your Name" \
   --email you@example.com \
   --password "your-password"
 
@@ -503,7 +515,7 @@ Create a request:
 ```bash
 satellytics requests create \
   --purpose "Agricultural monitoring" \
-  --tile "POLYGON((...))" \
+  --tile "T33UXP" \
   --date-from "2024-01-01" \
   --date-to "2024-12-31" \
   --band "B02"
@@ -552,7 +564,7 @@ object and the command exits with status `1`.
 
 | Method | HTTP endpoint |
 | --- | --- |
-| `signup(email, password)` | `POST /users/signup` |
+| `signup(email, password, name)` | `POST /users/signup` |
 | `login(email, password)` | `POST /auth/login` |
 | `verify_email(token)` | `POST /users/verify-email` |
 | `resend_verification(email)` | `POST /users/resend-verification` |
@@ -579,6 +591,7 @@ object and the command exits with status `1`.
 | `run_coverage_analysis(request_id)` | `GET /requests/{id}/coverage-analysis` |
 | `select_for_processing(request_id)` | `POST /requests/{id}/select-for-processing` |
 | `submit_for_processing(request_id)` | `POST /requests/{id}/process` |
+| `area_of_interest` | `list[str]` | Sentinel-2 tile IDs matching `^T[0-6][0-9][A-Z]{3}$` |
 
 ### Downloads and download jobs
 

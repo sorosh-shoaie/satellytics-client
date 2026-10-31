@@ -6,15 +6,18 @@ import json
 import os
 import dataclasses
 from dataclasses import asdict, is_dataclass
-from pathlib import Path
 from typing import Any
 from datetime import datetime, date
+from dotenv import load_dotenv
 
 import typer
+import sys
 
 from .client import SatellyticsClient
 from .exceptions import SatellyticsError
+from .auth import save_token, load_token
 
+load_dotenv()
 app = typer.Typer()
 api_keys_app = typer.Typer(help="Manage API keys.")
 requests_app = typer.Typer(help="Manage processing requests.")
@@ -25,19 +28,18 @@ app.add_typer(requests_app, name="requests")
 app.add_typer(downloads_app, name="download")
 app.add_typer(download_jobs_app, name="download-jobs")
 
-CONFIG_DIR = Path.home() / ".satellytics"
-CONFIG_PATH = CONFIG_DIR / "config.json"
 
-
-def _get_config() -> dict[str, Any]:
-    """Return the CLI config file contents, or an empty dict if missing."""
-    try:
-        if CONFIG_PATH.exists():
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError):
-        pass
-    return {}
+def _resolve_password(password: str | None, password_stdin: bool) -> str:
+    if password_stdin:
+        return sys.stdin.readline().rstrip("\n")
+    if password:
+        return password
+    env = os.getenv("SATELLYTICS_PASSWORD")
+    if env:
+        return env
+    raise typer.BadParameter(
+        "Provide --password-stdin, --password, or SATELLYTICS_PASSWORD"
+    )
 
 
 def get_client() -> SatellyticsClient:
@@ -51,8 +53,8 @@ def get_client() -> SatellyticsClient:
     if email and password:
         return SatellyticsClient(email=email, password=password)
 
-    config_token = _get_config().get("token")
-    if isinstance(config_token, str) and config_token:
+    config_token = load_token()
+    if config_token:
         return SatellyticsClient(token=config_token)
 
     return SatellyticsClient()
@@ -124,21 +126,25 @@ def _run_and_print(func: Any) -> None:
 @app.command()
 def login(
     email: str = typer.Option(..., "--email", help="Account email"),
-    password: str = typer.Option(..., "--password", help="Account password"),
+    password: str | None = typer.Option(
+        None,
+        "--password",
+        help="Deprecated: prefer --password-stdin or SATELLYTICS_PASSWORD",
+    ),
+    password_stdin: bool = typer.Option(
+        False, "--password-stdin", help="Read the password from stdin"
+    ),
 ) -> None:
     """Log in and store the returned token."""
+    resolved_password = _resolve_password(password, password_stdin)
 
     def _run() -> Any:
-        client = SatellyticsClient(email=email, password=password)
-        data = client.login(email, password)
+        client = SatellyticsClient(email=email, password=resolved_password)
+        data = client.login(email, resolved_password)
 
         token = getattr(client, "token", None) or getattr(client, "_token", None)
         if token:
-            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            CONFIG_PATH.write_text(
-                json.dumps({"token": token}, indent=2),
-                encoding="utf-8",
-            )
+            save_token(token)  # single write path -> 0600 enforced
         return data
 
     _run_and_print(_run)
@@ -148,13 +154,21 @@ def login(
 def signup(
     name: str = typer.Option(..., "--name", help="Full name"),
     email: str = typer.Option(..., "--email", help="Account email"),
-    password: str = typer.Option(..., "--password", help="Account password"),
+    password: str | None = typer.Option(
+        None,
+        "--password",
+        help="Deprecated: prefer --password-stdin or SATELLYTICS_PASSWORD",
+    ),
+    password_stdin: bool = typer.Option(
+        False, "--password-stdin", help="Read the password from stdin"
+    ),
 ) -> None:
     """Register a new user."""
+    resolved_password = _resolve_password(password, password_stdin)
 
     def _run() -> Any:
         client = SatellyticsClient()
-        return client.signup(email=email, password=password, name=name)
+        return client.signup(email=email, password=resolved_password, name=name)
 
     _run_and_print(_run)
 

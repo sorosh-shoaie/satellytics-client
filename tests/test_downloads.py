@@ -154,6 +154,8 @@ class TestDownloadFileChunking:
         self, tmp_path, monkeypatch
     ) -> None:
         class FakeResponse:
+            headers: dict[str, str] = {}
+
             def iter_content(self, chunk_size: int):
                 return iter([b"first-chunk", b"-second-", b"third"])
 
@@ -170,6 +172,8 @@ class TestDownloadFileChunking:
 
     def test_download_file_skips_empty_chunks(self, tmp_path, monkeypatch) -> None:
         class FakeResponse:
+            headers: dict[str, str] = {}
+
             def iter_content(self, chunk_size: int):
                 return iter([b"before", b"", b"after"])
 

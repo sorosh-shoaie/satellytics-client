@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import responses
 from satellytics.exceptions import SatellyticsAuthError
-from satellytics.client import DEFAULT_BASE_URL, SatellyticsClient
+from satellytics.client import SATELLYTICS_BASE_URL, SatellyticsClient
 
 
 @pytest.fixture
@@ -23,10 +23,10 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestBaseUrl:
     """Tests for the base URL resolution logic of SatellyticsClient."""
 
-    def test_default_base_url_when_no_env(self, clean_env: None) -> None:
+    def test_SATELLYTICS_BASE_URL_when_no_env(self, clean_env: None) -> None:
         """The default base URL is used when no environment variable is set."""
         client = SatellyticsClient()
-        assert client.base_url == DEFAULT_BASE_URL.rstrip("/")
+        assert client.base_url == SATELLYTICS_BASE_URL.rstrip("/")
 
     def test_explicit_base_url_wins_over_env(
         self, monkeypatch: pytest.MonkeyPatch

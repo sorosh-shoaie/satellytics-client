@@ -10,7 +10,7 @@ import responses
 from satellytics.client import SatellyticsClient
 from satellytics.models import ProcessingRequest
 
-BASE_URL = "https://example.test/api"
+BASE_URL = "https://example.test/api/v1"
 
 
 def _json_payload(calls: list[object], index: int = 0) -> dict[str, object]:
@@ -24,7 +24,7 @@ def _processing_request_payload(**overrides: object) -> dict[str, object]:
         "id": 1,
         "status": "exploration",
         "purpose": "test purpose",
-        "area_of_interest": ["POINT(0 0)"],
+        "area_of_interest": ["T33UXP"],
         "date_from": "2024-01-01",
         "date_to": "2024-01-31",
         "band": ["B02", "B03"],
@@ -48,7 +48,7 @@ class TestCreateRequest:
         client = SatellyticsClient(base_url=BASE_URL, token="test-token")
         result = client.create_request(
             purpose="test purpose",
-            area_of_interest="POINT(0 0)",
+            area_of_interest="T33UXP",
             date_from=date(2024, 1, 1),
             date_to="2024-01-31",
             band=["B02", "B03"],
@@ -56,7 +56,7 @@ class TestCreateRequest:
 
         assert _json_payload(responses.calls) == {
             "purpose": "test purpose",
-            "area_of_interest": ["POINT(0 0)"],
+            "area_of_interest": ["T33UXP"],
             "date_from": "2024-01-01",
             "date_to": "2024-01-31",
             "band": ["B02", "B03"],
@@ -84,7 +84,7 @@ class TestCreateRequest:
         client = SatellyticsClient(base_url=BASE_URL, token="test-token")
         client.create_request(
             purpose="purpose",
-            area_of_interest=None,
+            area_of_interest="T33UXP",
             date_from=datetime(2024, 1, 1, 10, 30),
             date_to=date(2024, 1, 31),
             band="B02",
@@ -95,7 +95,7 @@ class TestCreateRequest:
         )
 
         payload = _json_payload(responses.calls)
-        assert payload["area_of_interest"] == []
+        assert payload["area_of_interest"] == ["T33UXP"]
         assert payload["band"] == ["B02"]
         assert payload["date_from"] == "2024-01-01T10:30:00"
         assert payload["date_to"] == "2024-01-31"

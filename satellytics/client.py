@@ -8,9 +8,9 @@ from dataclasses import fields, is_dataclass
 from datetime import datetime, date
 from pathlib import Path
 from typing import Any, Type, TypeVar, overload
+from urllib.parse import urlparse
 
 import requests
-from dotenv import load_dotenv
 
 from .exceptions import (
     SatellyticsAuthError,
@@ -24,13 +24,29 @@ from .exceptions import (
 from .models import ApiKey, DownloadJob, DownloadJobFile, ProcessingRequest, User
 
 T = TypeVar("T")
-load_dotenv()
 
-DEFAULT_BASE_URL = os.getenv("DEFAULT_BASE_URL", "https://api.satellytics.eu/api/")
+SATELLYTICS_BASE_URL = "https://api.satellytics.eu/api/v1/"
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 CHUNK_SIZE = 8192
 
 _DATETIME_FIELDS = {"created_at", "updated_at", "completed_at"}
 _DATE_FIELDS = {"date_from", "date_to", "file_date"}
+
+
+def _validate_base_url(url: str) -> str:
+    """Reject anything that would send credentials in cleartext."""
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.hostname:
+        raise SatellyticsValidationError(f"Invalid base_url: {url!r}")
+    host = parsed.hostname.lower()
+    if parsed.scheme == "https":
+        return url
+    if parsed.scheme == "http" and host in _LOCAL_HOSTS:
+        return url
+    raise SatellyticsValidationError(
+        f"base_url must use https:// (got {url!r}). "
+        "Plain http:// is only permitted for localhost."
+    )
 
 
 def _normalize_iso(value: Any) -> str:
@@ -136,14 +152,18 @@ class SatellyticsClient:
         email: str | None = None,
         password: str | None = None,
         token: str | None = None,
+        timeout: float | tuple[float, float] | None = (10, 60),
     ) -> None:
-        self.base_url = (
-            base_url or os.getenv("SATELLYTICS_BASE_URL") or DEFAULT_BASE_URL
-        ).rstrip("/")
-
+        self.base_url = _validate_base_url(
+            (
+                base_url or os.getenv("SATELLYTICS_BASE_URL") or SATELLYTICS_BASE_URL
+            ).rstrip("/")
+        )
         self._token: str | None = token or api_key or os.getenv("SATELLYTICS_API_TOKEN")
         self._email: str | None = email or os.getenv("SATELLYTICS_EMAIL")
         self._password: str | None = password or os.getenv("SATELLYTICS_PASSWORD")
+        self.timeout = timeout
+        self._refresh_token: str | None = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -183,7 +203,9 @@ class SatellyticsClient:
         exc_cls = self._exception_for_status(response.status_code)
         raise exc_cls(message, code=code, status_code=response.status_code)
 
-    def _raw_request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+    def _raw_request(
+        self, method: str, path: str, _retry: bool = True, **kwargs: Any
+    ) -> requests.Response:
         """Send a request and return the raw ``requests.Response``.
 
         Any 4xx/5xx response is converted into the appropriate
@@ -197,6 +219,7 @@ class SatellyticsClient:
         """
         url = self._build_url(path)
         headers = kwargs.pop("headers", {})
+        kwargs.setdefault("timeout", self.timeout)
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
         if kwargs.get("json") is not None:
@@ -225,6 +248,12 @@ class SatellyticsClient:
             raise SatellyticsConnectionError(
                 f"Request failed while contacting {self.base_url}"
             ) from exc
+
+        if response.status_code == 401 and _retry and self._refresh_token:
+            response.close()
+            if self.refresh():
+                response.close()
+                return self._raw_request(method, path, _retry=False, **kwargs)
 
         self._raise_for_status(response)
         return response
@@ -284,7 +313,13 @@ class SatellyticsClient:
             if token:
                 self._token = token
         self._email = email
-        self._password = password
+        # Retain nothing that could re-authenticate on the user's behalf.
+        self._password = None
+        # Optional: capture a refresh token if the API returns one.
+        if isinstance(data, dict):
+            refresh = data.get("refresh_token") or data.get("refreshToken")
+            if refresh:
+                self._refresh_token = refresh
         return data
 
     def verify_email(self, token: str) -> Any:
@@ -425,17 +460,41 @@ class SatellyticsClient:
     def download_file(
         self, request_id: int, date: Any, output_path: str | os.PathLike[str]
     ) -> str:
-        """Download a specific file for a request to ``output_path``."""
+        """Download a specific file for a request to ``output_path``.
+
+        The body is written to a temporary ``.part`` file and atomically
+        renamed on success. If the response declares a ``Content-Length`` and
+        fewer bytes arrive (e.g. the connection drops mid-transfer), or an
+        exception is raised while streaming, the temporary file is removed and
+        the error is propagated, so a truncated file is never left behind.
+        """
         date_str = _normalize_iso(date)
         path = f"/requests/{request_id}/download/{date_str}"
         response = self._raw_request("GET", path, stream=True)
 
         output = Path(output_path)
         output.parent.mkdir(parents=True, exist_ok=True)
-        with output.open("wb") as fh:
-            for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
-                if chunk:
-                    fh.write(chunk)
+
+        raw_length = response.headers.get("Content-Length")
+        expected = int(raw_length) if raw_length and raw_length.isdigit() else None
+
+        tmp = output.with_name(output.name + ".part")
+        received = 0
+        try:
+            with tmp.open("wb") as fh:
+                for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                    if chunk:
+                        fh.write(chunk)
+                        received += len(chunk)
+            if expected is not None and received != expected:
+                raise SatellyticsConnectionError(
+                    f"Incomplete download for {path}: received {received} "
+                    f"of {expected} bytes"
+                )
+            tmp.replace(output)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         return str(output)
 
     def get_download_url(self, request_id: int, date: Any) -> dict:
@@ -534,3 +593,35 @@ class SatellyticsClient:
             f"/admin/users/{user_id}/role",
             json={"role": role},
         )
+
+    # ------------------------------------------------------------------
+    # Auth refresh
+    # ------------------------------------------------------------------
+    def refresh(self) -> bool:
+        """Rotate the refresh token and adopt the new access token.
+
+        Returns ``True`` if a new access token was obtained.
+        """
+        if not self._refresh_token:
+            return False
+        try:
+            response = requests.post(
+                self._build_url("/auth/refresh"),
+                json={"refresh_token": self._refresh_token},
+                timeout=self.timeout,
+            )
+        except requests.exceptions.RequestException:
+            return False
+        if response.status_code >= 400:
+            return False
+        data = self._parse_response(response)
+        if not isinstance(data, dict):
+            return False
+        token = data.get("token") or data.get("access_token") or data.get("accessToken")
+        if not token:
+            return False
+        self._token = token
+        rotated = data.get("refresh_token") or data.get("refreshToken")
+        if rotated:
+            self._refresh_token = rotated
+        return True
