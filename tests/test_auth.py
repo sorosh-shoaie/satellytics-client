@@ -20,7 +20,7 @@ def _json_payload(calls: list[object], index: int = 0) -> dict[str, object]:
 
 class TestLogin:
     @responses.activate
-    def test_login_posts_credentials_and_extracts_token(self) -> None:
+    def test_login_posts_credentials_and_discards_password(self) -> None:
         responses.post(
             f"{BASE_URL}/auth/login",
             json={"token": "jwt-token"},
@@ -33,7 +33,9 @@ class TestLogin:
         assert data == {"token": "jwt-token"}
         assert client._token == "jwt-token"
         assert client._email == "user@example.com"
-        assert client._password == "secret"
+        # The password is intentionally discarded after login so the client
+        # cannot re-authenticate on the user's behalf.
+        assert client._password is None
         assert _json_payload(responses.calls) == {
             "email": "user@example.com",
             "password": "secret",
