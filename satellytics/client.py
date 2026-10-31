@@ -250,7 +250,9 @@ class SatellyticsClient:
             ) from exc
 
         if response.status_code == 401 and _retry and self._refresh_token:
-            response.close()
+            # Close only when retrying: a failed refresh must fall through to
+            # _raise_for_status(), which reads response.text. On a streamed
+            # response that raises ValueError if the body was already closed.
             if self.refresh():
                 response.close()
                 return self._raw_request(method, path, _retry=False, **kwargs)

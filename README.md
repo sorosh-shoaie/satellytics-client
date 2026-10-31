@@ -87,6 +87,28 @@ SATELLYTICS_PASSWORD=your-password
 - Signed download URLs are bearer-equivalent: anyone holding one can fetch the file. Do not paste them into tickets, chat, or CI logs.
 
 
+### Concurrency
+
+A `SatellyticsClient` instance is **not** thread-safe.
+
+The 401 retry path rotates the refresh token. If two threads hit a 401 concurrently, both call `refresh()` with the same token; rotation invalidates the first, so the second fails with `INVALID_REFRESH_TOKEN` and that call errors out.
+
+Use one client per thread, or serialise access:
+
+```python
+import threading
+from satellytics import SatellyticsClient
+
+client = SatellyticsClient()
+lock = threading.Lock()
+
+def call(fn, *args, **kwargs):
+    with lock:
+        return fn(*args, **kwargs)
+```
+
+Sequential use on a single thread is unaffected.
+
 ### Precedence
 
 For `base_url`:
