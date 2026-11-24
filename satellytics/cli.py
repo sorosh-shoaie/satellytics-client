@@ -23,10 +23,12 @@ api_keys_app = typer.Typer(help="Manage API keys.")
 requests_app = typer.Typer(help="Manage processing requests.")
 downloads_app = typer.Typer(help="Download files and manifests.")
 download_jobs_app = typer.Typer(help="Manage download jobs.")
+admin_app = typer.Typer(help="Admin operations (admin role required).")
 app.add_typer(api_keys_app, name="api-keys")
 app.add_typer(requests_app, name="requests")
 app.add_typer(downloads_app, name="download")
 app.add_typer(download_jobs_app, name="download-jobs")
+app.add_typer(admin_app, name="admin")
 
 
 def _resolve_password(password: str | None, password_stdin: bool) -> str:
@@ -478,6 +480,82 @@ def list_download_jobs(
     def _run() -> Any:
         client = get_client()
         return client.list_download_jobs(id)
+
+    _run_and_print(_run)
+
+
+# ---------------------------------------------------------------------------
+# Admin
+# ---------------------------------------------------------------------------
+@admin_app.command("list-requests")
+def admin_list_requests() -> None:
+    """List all requests (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_list_requests()
+
+    _run_and_print(_run)
+
+
+@admin_app.command("audit-logs")
+def admin_get_audit_logs() -> None:
+    """Retrieve audit logs (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_get_audit_logs()
+
+    _run_and_print(_run)
+
+
+@admin_app.command("expired-requests")
+def admin_list_expired_requests() -> None:
+    """List expired processing requests (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_list_expired_requests()
+
+    _run_and_print(_run)
+
+
+@admin_app.command("delete-expired-files")
+def admin_delete_expired_files(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Delete expired files for a request (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_delete_expired_files(id)
+
+    _run_and_print(_run)
+
+
+@admin_app.command("approve")
+def admin_approve_request(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Approve a request for processing (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_approve_request(id)
+
+    _run_and_print(_run)
+
+
+@admin_app.command("update-user-role")
+def admin_update_user_role(
+    user_id: int = typer.Option(..., "--user-id", help="User ID"),
+    role: str = typer.Option(..., "--role", help="New role: 'user' or 'admin'"),
+) -> None:
+    """Update a user's role (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_update_user_role(user_id, role)
 
     _run_and_print(_run)
 
