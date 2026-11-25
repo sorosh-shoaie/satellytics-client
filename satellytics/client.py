@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import fields, is_dataclass
 from datetime import datetime, date
 from pathlib import Path
@@ -503,6 +504,60 @@ class SatellyticsClient:
         """Return a signed download URL for a request file."""
         date_str = _normalize_iso(date)
         return self._request("GET", f"/requests/{request_id}/download-url/{date_str}")
+
+    def download_all(
+        self,
+        request_id: int,
+        output_dir: str | os.PathLike[str],
+        workers: int = 4,
+    ) -> list[str]:
+        """Download all files for a request using presigned URLs from the manifest.
+
+        Fetches the ``url-list`` manifest and downloads each presigned URL in
+        parallel to ``output_dir``. Returns a list of local file paths that were
+        written.
+        """
+        url_list_text = self.download_manifest(request_id, format="url-list")
+        if not isinstance(url_list_text, str):
+            raise SatellyticsError("Manifest did not return a url-list string")
+
+        urls = [line.strip() for line in url_list_text.splitlines() if line.strip()]
+        if not urls:
+            return []
+
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+
+        def _download_one(url: str) -> str:
+            filename = Path(urlparse(url).path).name
+            dest = out / filename
+            try:
+                response = requests.get(url, stream=True, timeout=self.timeout)
+                response.raise_for_status()
+            except requests.exceptions.RequestException as exc:
+                raise SatellyticsConnectionError(
+                    f"Failed to download {filename}"
+                ) from exc
+
+            tmp = dest.with_name(dest.name + ".part")
+            try:
+                with tmp.open("wb") as fh:
+                    for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                        if chunk:
+                            fh.write(chunk)
+                tmp.replace(dest)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+            return str(dest)
+
+        downloaded: list[str] = []
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = {executor.submit(_download_one, url): url for url in urls}
+            for future in as_completed(futures):
+                downloaded.append(future.result())
+
+        return downloaded
 
     # ------------------------------------------------------------------
     # Download Jobs

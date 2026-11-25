@@ -149,6 +149,76 @@ class TestGetDownloadUrl:
         assert result == {"url": "https://signed.example.com/file"}
 
 
+class TestDownloadAll:
+    @responses.activate
+    def test_download_all_fetches_url_list_and_saves_files(self, tmp_path) -> None:
+        url1 = "https://bucket.s3.amazonaws.com/files/2024-01-01.tif?sig=abc"
+        url2 = "https://bucket.s3.amazonaws.com/files/2024-01-02.tif?sig=xyz"
+        responses.get(
+            f"{BASE_URL}/requests/42/download",
+            body=f"{url1}\n{url2}\n",
+            content_type="text/plain",
+            status=200,
+        )
+        responses.get(url1, body=b"data1", status=200)
+        responses.get(url2, body=b"data2", status=200)
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        result = client.download_all(42, output_dir=tmp_path, workers=2)
+
+        assert sorted(result) == sorted(
+            [str(tmp_path / "2024-01-01.tif"), str(tmp_path / "2024-01-02.tif")]
+        )
+        assert (tmp_path / "2024-01-01.tif").read_bytes() == b"data1"
+        assert (tmp_path / "2024-01-02.tif").read_bytes() == b"data2"
+
+    @responses.activate
+    def test_download_all_requests_url_list_format(self, tmp_path) -> None:
+        responses.get(
+            f"{BASE_URL}/requests/42/download",
+            body="",
+            content_type="text/plain",
+            status=200,
+        )
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        client.download_all(42, output_dir=tmp_path)
+
+        assert "format=url-list" in responses.calls[0].request.url
+
+    @responses.activate
+    def test_download_all_returns_empty_list_for_empty_manifest(self, tmp_path) -> None:
+        responses.get(
+            f"{BASE_URL}/requests/42/download",
+            body="\n\n",
+            content_type="text/plain",
+            status=200,
+        )
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        result = client.download_all(42, output_dir=tmp_path)
+
+        assert result == []
+
+    @responses.activate
+    def test_download_all_creates_output_directory(self, tmp_path) -> None:
+        url1 = "https://bucket.s3.amazonaws.com/files/file.tif?sig=abc"
+        responses.get(
+            f"{BASE_URL}/requests/42/download",
+            body=url1,
+            content_type="text/plain",
+            status=200,
+        )
+        responses.get(url1, body=b"content", status=200)
+
+        out = tmp_path / "new" / "nested"
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        client.download_all(42, output_dir=out)
+
+        assert out.exists()
+        assert (out / "file.tif").read_bytes() == b"content"
+
+
 class TestDownloadFileChunking:
     def test_download_file_iterates_multiple_chunks(
         self, tmp_path, monkeypatch

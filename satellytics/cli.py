@@ -425,6 +425,22 @@ def download_file(
     _run_and_print(_run)
 
 
+@downloads_app.command("all")
+def download_all(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    output_dir: str = typer.Option(..., "--output-dir", help="Directory to save files"),
+    workers: int = typer.Option(4, "--workers", help="Parallel download workers"),
+) -> None:
+    """Download all files for a request from the manifest in parallel."""
+
+    def _run() -> Any:
+        client = get_client()
+        result = client.download_all(id, output_dir=output_dir, workers=workers)
+        return {"downloaded": result}
+
+    _run_and_print(_run)
+
+
 @downloads_app.command("url")
 def download_url(
     id: int = typer.Option(..., "--id", help="Request ID"),
