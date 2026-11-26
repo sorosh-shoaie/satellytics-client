@@ -10,8 +10,20 @@ from typing import Any
 from datetime import datetime, date
 from dotenv import load_dotenv
 
+import threading
 import typer
 import sys
+from rich.console import Console, Group
+from rich.live import Live
+from rich.progress import (
+    BarColumn,
+    DownloadColumn,
+    MofNCompleteColumn,
+    Progress,
+    TextColumn,
+    TimeRemainingColumn,
+    TransferSpeedColumn,
+)
 
 from .client import SatellyticsClient
 from .exceptions import SatellyticsError
@@ -23,10 +35,12 @@ api_keys_app = typer.Typer(help="Manage API keys.")
 requests_app = typer.Typer(help="Manage processing requests.")
 downloads_app = typer.Typer(help="Download files and manifests.")
 download_jobs_app = typer.Typer(help="Manage download jobs.")
+admin_app = typer.Typer(help="Admin operations (admin role required).")
 app.add_typer(api_keys_app, name="api-keys")
 app.add_typer(requests_app, name="requests")
 app.add_typer(downloads_app, name="download")
 app.add_typer(download_jobs_app, name="download-jobs")
+app.add_typer(admin_app, name="admin")
 
 
 def _resolve_password(password: str | None, password_stdin: bool) -> str:
@@ -411,13 +425,145 @@ def download_manifest(
 def download_file(
     id: int = typer.Option(..., "--id", help="Request ID"),
     date: str = typer.Option(..., "--date", help="File date (ISO format)"),
-    output: str = typer.Option(..., "--output", help="Output file path"),
+    output: str = typer.Option(..., "--output", help="Output file path or directory"),
+    skip_existing: bool = typer.Option(
+        True,
+        "--skip-existing/--no-skip-existing",
+        help="Skip download if the file already exists on disk",
+    ),
+    quiet: bool = typer.Option(False, "--quiet", help="Suppress progress bar"),
 ) -> None:
-    """Download a request file to a local output path."""
+    """Download a request file to a local path (file or directory)."""
 
     def _run() -> Any:
         client = get_client()
-        result = client.download_file(id, date, output_path=output)
+
+        if quiet:
+            result = client.download_file(
+                id, date, output_path=output, skip_existing=skip_existing
+            )
+            return {"downloaded": result}
+
+        stderr = Console(stderr=True)
+        from pathlib import Path as _Path
+
+        filename = f"gapfilled_{date}.tif"
+        dest = (
+            _Path(output) / filename
+            if (_Path(output).is_dir() or output.endswith("/"))
+            else _Path(output)
+        )
+        already_exists = (
+            dest.exists() and not dest.with_name(dest.name + ".part").exists()
+        )
+
+        if skip_existing and already_exists:
+            stderr.print(f"[yellow]skipped[/yellow] {dest.name} (already exists)")
+            return {"downloaded": str(dest)}
+
+        with Progress(
+            TextColumn("[bold]{task.description}"),
+            BarColumn(),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            TimeRemainingColumn(),
+            console=stderr,
+        ) as progress:
+            task = progress.add_task(filename, total=None)
+
+            def _on_progress(received: int, total: int | None) -> None:
+                progress.update(task, completed=received, total=total)
+
+            result = client.download_file(
+                id,
+                date,
+                output_path=output,
+                on_progress=_on_progress,
+                skip_existing=skip_existing,
+            )
+
+        return {"downloaded": result}
+
+    _run_and_print(_run)
+
+
+@downloads_app.command("all")
+def download_all(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+    output_dir: str = typer.Option(..., "--output-dir", help="Directory to save files"),
+    workers: int = typer.Option(4, "--workers", help="Parallel download workers"),
+    skip_existing: bool = typer.Option(
+        True,
+        "--skip-existing/--no-skip-existing",
+        help="Skip files that already exist on disk",
+    ),
+    quiet: bool = typer.Option(False, "--quiet", help="Suppress progress bar"),
+) -> None:
+    """Download all files for a request from the manifest in parallel."""
+
+    def _run() -> Any:
+        client = get_client()
+
+        if quiet:
+            result = client.download_all(
+                id, output_dir=output_dir, workers=workers, skip_existing=skip_existing
+            )
+            return {"downloaded": result}
+
+        stderr = Console(stderr=True)
+
+        per_file_progress = Progress(
+            TextColumn("[bold]{task.description}"),
+            BarColumn(),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            TimeRemainingColumn(),
+        )
+        overall_progress = Progress(
+            TextColumn("[bold]Overall[/bold]"),
+            BarColumn(),
+            MofNCompleteColumn(),
+            TimeRemainingColumn(),
+        )
+        overall_task = overall_progress.add_task("", total=None)
+        group = Group(per_file_progress, overall_progress)
+
+        file_tasks: dict[str, Any] = {}
+        _lock = threading.Lock()
+
+        def _on_file_start(filename: str, total_bytes: int | None) -> Any:
+            task = per_file_progress.add_task(filename, total=total_bytes)
+            with _lock:
+                file_tasks[filename] = task
+
+            def _bytes_cb(received: int, total: int | None) -> None:
+                per_file_progress.update(task, completed=received, total=total)
+
+            return _bytes_cb
+
+        def _on_progress(
+            filename: str, completed: int, total: int, skipped: bool
+        ) -> None:
+            overall_progress.update(overall_task, completed=completed, total=total)
+            with _lock:
+                task = file_tasks.pop(filename, None)
+            if task is not None:
+                per_file_progress.update(task, visible=False)
+            if skipped:
+                stderr.print(f"[yellow]skipped[/yellow]    {filename} (already exists)")
+            else:
+                stderr.print(f"[green]downloaded[/green]  {filename}")
+
+        with Live(group, console=stderr, refresh_per_second=10):
+            result = client.download_all(
+                id,
+                output_dir=output_dir,
+                workers=workers,
+                skip_existing=skip_existing,
+                on_progress=_on_progress,
+                on_file_start=_on_file_start,
+            )
+
         return {"downloaded": result}
 
     _run_and_print(_run)
@@ -478,6 +624,82 @@ def list_download_jobs(
     def _run() -> Any:
         client = get_client()
         return client.list_download_jobs(id)
+
+    _run_and_print(_run)
+
+
+# ---------------------------------------------------------------------------
+# Admin
+# ---------------------------------------------------------------------------
+@admin_app.command("list-requests")
+def admin_list_requests() -> None:
+    """List all requests (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_list_requests()
+
+    _run_and_print(_run)
+
+
+@admin_app.command("audit-logs")
+def admin_get_audit_logs() -> None:
+    """Retrieve audit logs (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_get_audit_logs()
+
+    _run_and_print(_run)
+
+
+@admin_app.command("expired-requests")
+def admin_list_expired_requests() -> None:
+    """List expired processing requests (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_list_expired_requests()
+
+    _run_and_print(_run)
+
+
+@admin_app.command("delete-expired-files")
+def admin_delete_expired_files(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Delete expired files for a request (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_delete_expired_files(id)
+
+    _run_and_print(_run)
+
+
+@admin_app.command("approve")
+def admin_approve_request(
+    id: int = typer.Option(..., "--id", help="Request ID"),
+) -> None:
+    """Approve a request for processing (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_approve_request(id)
+
+    _run_and_print(_run)
+
+
+@admin_app.command("update-user-role")
+def admin_update_user_role(
+    user_id: int = typer.Option(..., "--user-id", help="User ID"),
+    role: str = typer.Option(..., "--role", help="New role: 'user' or 'admin'"),
+) -> None:
+    """Update a user's role (admin only)."""
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_update_user_role(user_id, role)
 
     _run_and_print(_run)
 
