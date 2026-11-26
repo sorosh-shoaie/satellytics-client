@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import fields, is_dataclass
 from datetime import datetime, date
 from pathlib import Path
-from typing import Any, Type, TypeVar, overload
+from typing import Any, Callable, Type, TypeVar, overload
 from urllib.parse import urlparse
 
 import requests
@@ -461,7 +461,12 @@ class SatellyticsClient:
         )
 
     def download_file(
-        self, request_id: int, date: Any, output_path: str | os.PathLike[str]
+        self,
+        request_id: int,
+        date: Any,
+        output_path: str | os.PathLike[str],
+        on_progress: Callable[[int, int | None], None] | None = None,
+        skip_existing: bool = True,
     ) -> str:
         """Download a specific file for a request to ``output_path``.
 
@@ -470,18 +475,30 @@ class SatellyticsClient:
         fewer bytes arrive (e.g. the connection drops mid-transfer), or an
         exception is raised while streaming, the temporary file is removed and
         the error is propagated, so a truncated file is never left behind.
+
+        Parameters
+        ----------
+        on_progress:
+            Optional callback invoked after each chunk with
+            ``(bytes_received, total_bytes_or_None)``.
         """
         date_str = _normalize_iso(date)
         path = f"/requests/{request_id}/download/{date_str}"
-        response = self._raw_request("GET", path, stream=True)
 
         output = Path(output_path)
+        if output.is_dir() or str(output_path).endswith(("/", os.sep)):
+            output = output / f"gapfilled_{date_str}.tif"
+
+        tmp = output.with_name(output.name + ".part")
+        if skip_existing and output.exists() and not tmp.exists():
+            return str(output)
+
         output.parent.mkdir(parents=True, exist_ok=True)
+        response = self._raw_request("GET", path, stream=True)
 
         raw_length = response.headers.get("Content-Length")
         expected = int(raw_length) if raw_length and raw_length.isdigit() else None
 
-        tmp = output.with_name(output.name + ".part")
         received = 0
         try:
             with tmp.open("wb") as fh:
@@ -489,6 +506,8 @@ class SatellyticsClient:
                     if chunk:
                         fh.write(chunk)
                         received += len(chunk)
+                        if on_progress is not None:
+                            on_progress(received, expected)
             if expected is not None and received != expected:
                 raise SatellyticsConnectionError(
                     f"Incomplete download for {path}: received {received} "
@@ -509,13 +528,25 @@ class SatellyticsClient:
         self,
         request_id: int,
         output_dir: str | os.PathLike[str],
-        workers: int = 4,
+        workers: int = 2,
+        skip_existing: bool = True,
+        on_progress: Callable[[str, int, int, bool], None] | None = None,
+        on_file_start: Callable[..., Any] | None = None,
     ) -> list[str]:
         """Download all files for a request using presigned URLs from the manifest.
 
         Fetches the ``url-list`` manifest and downloads each presigned URL in
         parallel to ``output_dir``. Returns a list of local file paths that were
-        written.
+        written (including any that were skipped because they already existed).
+
+        Parameters
+        ----------
+        skip_existing:
+            When ``True`` (default), files that already exist on disk and have no
+            accompanying ``.part`` file are skipped without re-downloading.
+        on_progress:
+            Optional callback invoked after each file finishes (or is skipped).
+            Receives ``(filename, completed, total, skipped)``.
         """
         url_list_text = self.download_manifest(request_id, format="url-list")
         if not isinstance(url_list_text, str):
@@ -527,10 +558,16 @@ class SatellyticsClient:
 
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
+        total = len(urls)
 
-        def _download_one(url: str) -> str:
+        def _download_one(url: str) -> tuple[str, bool]:
             filename = Path(urlparse(url).path).name
             dest = out / filename
+            tmp = dest.with_name(dest.name + ".part")
+
+            if skip_existing and dest.exists() and not tmp.exists():
+                return str(dest), True
+
             try:
                 response = requests.get(url, stream=True, timeout=self.timeout)
                 response.raise_for_status()
@@ -539,23 +576,37 @@ class SatellyticsClient:
                     f"Failed to download {filename}"
                 ) from exc
 
-            tmp = dest.with_name(dest.name + ".part")
+            raw_length = response.headers.get("Content-Length")
+            expected = int(raw_length) if raw_length and raw_length.isdigit() else None
+            bytes_cb = (
+                on_file_start(filename, expected) if on_file_start is not None else None
+            )
+
+            received = 0
             try:
                 with tmp.open("wb") as fh:
                     for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
                         if chunk:
                             fh.write(chunk)
+                            received += len(chunk)
+                            if bytes_cb is not None:
+                                bytes_cb(received, expected)
                 tmp.replace(dest)
             except BaseException:
                 tmp.unlink(missing_ok=True)
                 raise
-            return str(dest)
+            return str(dest), False
 
         downloaded: list[str] = []
+        completed = 0
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {executor.submit(_download_one, url): url for url in urls}
             for future in as_completed(futures):
-                downloaded.append(future.result())
+                dest_path, skipped = future.result()
+                downloaded.append(dest_path)
+                completed += 1
+                if on_progress is not None:
+                    on_progress(Path(dest_path).name, completed, total, skipped)
 
         return downloaded
 
