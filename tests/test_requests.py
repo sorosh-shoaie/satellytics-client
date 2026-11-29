@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 
 import responses
 
@@ -24,13 +24,14 @@ def _processing_request_payload(**overrides: object) -> dict[str, object]:
         "id": 1,
         "status": "exploration",
         "purpose": "test purpose",
-        "area_of_interest": ["T33UXP"],
+        "area_of_interest": "T33UXP",
         "date_from": "2024-01-01",
         "date_to": "2024-01-31",
-        "band": ["B02", "B03"],
-        "params": {"clip": True},
-        "gapfilling_model": "forward_fill",
-        "created_at": "2024-01-15T10:30:00Z",
+        "band": "B02",
+        "available_products": 10,
+        "total_products": 20,
+        "gain_percentage": 50.0,
+        "approved_for_processing": False,
     }
     payload.update(overrides)
     return payload
@@ -68,7 +69,6 @@ class TestCreateRequest:
         assert result.status == "exploration"
         assert result.date_from == date(2024, 1, 1)
         assert result.date_to == date(2024, 1, 31)
-        assert result.created_at == datetime(2024, 1, 15, 10, 30, tzinfo=timezone.utc)
         assert (
             responses.calls[0].request.headers["Authorization"] == "Bearer test-token"
         )

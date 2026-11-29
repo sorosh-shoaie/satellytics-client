@@ -151,9 +151,10 @@ class TestFromDict:
             ApiKey,
             {
                 "id": 1,
-                "prefix": "sat_abc",
+                "name": "test-key",
+                "key_prefix": "sat_abc",
                 "created_at": None,
-                "key": "full-key",
+                "api_key": "full-key",
             },
         )
         assert api_key.created_at is None
@@ -165,20 +166,19 @@ class TestFromDict:
                 "id": 1,
                 "status": "exploration",
                 "purpose": "test",
-                "area_of_interest": ["tile1"],
+                "area_of_interest": "tile1",
                 "date_from": "2024-01-01",
                 "date_to": "2024-12-31",
-                "band": ["B08"],
-                "params": {"scale": 10},
-                "gapfilling_model": "forward_fill",
-                "created_at": "2024-01-01T00:00:00Z",
-                "completed_at": None,
+                "band": "B08",
+                "available_products": 5,
+                "total_products": 10,
+                "gain_percentage": 50.0,
+                "approved_for_processing": False,
             },
         )
         assert isinstance(request.date_from, date)
         assert request.date_from == date(2024, 1, 1)
         assert request.date_to == date(2024, 12, 31)
-        assert request.completed_at is None
 
     def test_files_defaults_to_empty_list(self) -> None:
         job = _from_dict(

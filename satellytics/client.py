@@ -194,10 +194,22 @@ class SatellyticsClient:
         code: str | None = None
         try:
             payload = response.json()
-            error = payload.get("error", {}) if isinstance(payload, dict) else {}
-            if isinstance(error, dict):
-                code = error.get("code")
-                message = error.get("message", message)
+            if isinstance(payload, dict):
+                error = payload.get("error", {})
+                if isinstance(error, dict):
+                    code = error.get("code")
+                    message = error.get("message", message)
+                # FastAPI validation errors: {"detail": [{"msg": "...", ...}, ...]}
+                detail = payload.get("detail")
+                if detail and not error:
+                    if isinstance(detail, list):
+                        message = "; ".join(
+                            d.get("msg", str(d)).split(":")[0].strip()
+                            for d in detail
+                            if isinstance(d, dict)
+                        )
+                    elif isinstance(detail, str):
+                        message = detail
         except Exception:
             pass
 
@@ -335,6 +347,12 @@ class SatellyticsClient:
             "POST", "/users/resend-verification", json={"email": email}
         )
 
+    def request_password_reset(self, email: str) -> Any:
+        """Request a password-reset email for the given address."""
+        return self._request(
+            "POST", "/auth/request-password-reset", json={"email": email}
+        )
+
     # ------------------------------------------------------------------
     # User
     # ------------------------------------------------------------------
@@ -354,9 +372,9 @@ class SatellyticsClient:
     # ------------------------------------------------------------------
     # API Keys
     # ------------------------------------------------------------------
-    def create_api_key(self) -> ApiKey | None:
+    def create_api_key(self, name: str) -> ApiKey | None:
         """Create a new API key and return it including the full key."""
-        data = self._request("POST", "/api-keys/")
+        data = self._request("POST", "/api-keys/", json={"name": name})
         return _from_dict(ApiKey, data)
 
     def list_api_keys(self) -> list[ApiKey | None]:
@@ -534,6 +552,9 @@ class SatellyticsClient:
         output_dir: str | os.PathLike[str],
         workers: int = 2,
         skip_existing: bool = True,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        on_begin: Callable[[int], None] | None = None,
         on_progress: Callable[[str, int, int, bool], None] | None = None,
         on_file_start: Callable[..., Any] | None = None,
     ) -> list[str]:
@@ -548,6 +569,10 @@ class SatellyticsClient:
         skip_existing:
             When ``True`` (default), files that already exist on disk and have no
             accompanying ``.part`` file are skipped without re-downloading.
+        date_from:
+            Only download files on or after this date (ISO format, e.g. 2024-01-01).
+        date_to:
+            Only download files on or before this date (ISO format, e.g. 2024-03-31).
         on_progress:
             Optional callback invoked after each file finishes (or is skipped).
             Receives ``(filename, completed, total, skipped)``.
@@ -560,9 +585,33 @@ class SatellyticsClient:
         if not urls:
             return []
 
+        if date_from or date_to:
+            from_date = _parse_date(date_from) if date_from else None
+            to_date = _parse_date(date_to) if date_to else None
+
+            def _in_range(url: str) -> bool:
+                name = Path(urlparse(url).path).name  # e.g. gapfilled_2024-01-15.tif
+                stem = name.split("_", 1)[-1].split(".")[0]  # e.g. 2024-01-15
+                try:
+                    file_date = _parse_date(stem)
+                except ValueError:
+                    return True  # can't parse — include it
+                if from_date and file_date < from_date:
+                    return False
+                if to_date and file_date > to_date:
+                    return False
+                return True
+
+            urls = [u for u in urls if _in_range(u)]
+            if not urls:
+                return []
+
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
         total = len(urls)
+
+        if on_begin is not None:
+            on_begin(total)
 
         def _download_one(url: str) -> tuple[str, bool]:
             filename = Path(urlparse(url).path).name

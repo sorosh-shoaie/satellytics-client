@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 
 
@@ -23,9 +23,12 @@ class ApiKey:
     """A Satellytics API key."""
 
     id: int
-    prefix: str
+    name: str
+    key_prefix: str
     created_at: datetime
-    key: str | None = None  # only present after creation
+    api_key: str | None = None  # only present after creation
+    last_used_at: datetime | None = None
+    expires_at: datetime | None = None
 
 
 @dataclass
@@ -35,15 +38,17 @@ class ProcessingRequest:
     id: int
     status: str  # exploration | selected_for_processing | approved_for_processing | processing | completed | expired
     purpose: str
-    area_of_interest: list[str]
+    area_of_interest: str
     date_from: date
     date_to: date
-    band: list[str]
-    params: dict = field(default_factory=dict)
-    gapfilling_model: str | None = "forward_fill"
-    reprocess_count: int = 0
-    created_at: datetime | None = None
-    completed_at: datetime | None = None
+    band: str
+    available_products: int = 0
+    total_products: int = 0
+    gain_percentage: float = 0.0
+    approved_for_processing: bool = False
+    user_id: int | None = None
+    name: str | None = None
+    email: str | None = None
 
 
 @dataclass
