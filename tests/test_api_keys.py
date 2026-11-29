@@ -16,9 +16,10 @@ def _api_key_payload(**overrides: object) -> dict[str, object]:
     """Return a representative ApiKey API payload."""
     payload: dict[str, object] = {
         "id": 1,
-        "prefix": "sat_abc123",
+        "name": "my-pipeline-key",
+        "key_prefix": "sat_abc123",
         "created_at": "2024-01-15T10:30:00Z",
-        "key": "sat_full_key_value",
+        "api_key": "sat_full_key_value",
     }
     payload.update(overrides)
     return payload
@@ -34,7 +35,7 @@ class TestCreateApiKey:
         )
 
         client = SatellyticsClient(base_url=BASE_URL, token="test-token")
-        result = client.create_api_key()
+        result = client.create_api_key(name="my-pipeline-key")
 
         assert responses.calls[0].request.method == "POST"
         assert (
@@ -42,12 +43,13 @@ class TestCreateApiKey:
         )
         assert isinstance(result, ApiKey)
         assert result.id == 1
-        assert result.prefix == "sat_abc123"
+        assert result.name == "my-pipeline-key"
+        assert result.key_prefix == "sat_abc123"
         assert result.created_at == datetime(2024, 1, 15, 10, 30, tzinfo=timezone.utc)
-        assert result.key == "sat_full_key_value"
+        assert result.api_key == "sat_full_key_value"
 
     @responses.activate
-    def test_create_api_key_sends_no_json_body(self) -> None:
+    def test_create_api_key_sends_name_in_body(self) -> None:
         responses.post(
             f"{BASE_URL}/api-keys/",
             json=_api_key_payload(),
@@ -55,15 +57,17 @@ class TestCreateApiKey:
         )
 
         client = SatellyticsClient(base_url=BASE_URL, token="test-token")
-        client.create_api_key()
+        client.create_api_key(name="my-pipeline-key")
 
-        request = responses.calls[0].request
-        assert request.body in (None, b"", "")
+        import json
+
+        body = json.loads(responses.calls[0].request.body)
+        assert body == {"name": "my-pipeline-key"}
 
     @responses.activate
-    def test_create_api_key_handles_missing_key_field(self) -> None:
+    def test_create_api_key_handles_missing_api_key_field(self) -> None:
         payload = _api_key_payload()
-        del payload["key"]
+        del payload["api_key"]
         responses.post(
             f"{BASE_URL}/api-keys/",
             json=payload,
@@ -71,11 +75,11 @@ class TestCreateApiKey:
         )
 
         client = SatellyticsClient(base_url=BASE_URL, token="test-token")
-        result = client.create_api_key()
+        result = client.create_api_key(name="my-pipeline-key")
 
         assert isinstance(result, ApiKey)
-        assert result.key is None
-        assert result.prefix == "sat_abc123"
+        assert result.api_key is None
+        assert result.key_prefix == "sat_abc123"
 
 
 class TestListApiKeys:
@@ -84,8 +88,8 @@ class TestListApiKeys:
         responses.get(
             f"{BASE_URL}/api-keys/",
             json=[
-                _api_key_payload(id=1, key=None),
-                _api_key_payload(id=2, prefix="sat_def456", key=None),
+                _api_key_payload(id=1, api_key=None),
+                _api_key_payload(id=2, key_prefix="sat_def456", api_key=None),
             ],
             status=200,
         )
@@ -98,8 +102,8 @@ class TestListApiKeys:
 
         api_keys = [item for item in result if item is not None]
         assert [key.id for key in api_keys] == [1, 2]
-        assert [key.prefix for key in api_keys] == ["sat_abc123", "sat_def456"]
-        assert all(key.key is None for key in api_keys)
+        assert [key.key_prefix for key in api_keys] == ["sat_abc123", "sat_def456"]
+        assert all(key.api_key is None for key in api_keys)
         assert all(
             key.created_at == datetime(2024, 1, 15, 10, 30, tzinfo=timezone.utc)
             for key in api_keys

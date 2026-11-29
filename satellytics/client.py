@@ -194,10 +194,22 @@ class SatellyticsClient:
         code: str | None = None
         try:
             payload = response.json()
-            error = payload.get("error", {}) if isinstance(payload, dict) else {}
-            if isinstance(error, dict):
-                code = error.get("code")
-                message = error.get("message", message)
+            if isinstance(payload, dict):
+                error = payload.get("error", {})
+                if isinstance(error, dict):
+                    code = error.get("code")
+                    message = error.get("message", message)
+                # FastAPI validation errors: {"detail": [{"msg": "...", ...}, ...]}
+                detail = payload.get("detail")
+                if detail and not error:
+                    if isinstance(detail, list):
+                        message = "; ".join(
+                            d.get("msg", str(d)).split(":")[0].strip()
+                            for d in detail
+                            if isinstance(d, dict)
+                        )
+                    elif isinstance(detail, str):
+                        message = detail
         except Exception:
             pass
 
@@ -335,6 +347,12 @@ class SatellyticsClient:
             "POST", "/users/resend-verification", json={"email": email}
         )
 
+    def request_password_reset(self, email: str) -> Any:
+        """Request a password-reset email for the given address."""
+        return self._request(
+            "POST", "/auth/request-password-reset", json={"email": email}
+        )
+
     # ------------------------------------------------------------------
     # User
     # ------------------------------------------------------------------
@@ -354,9 +372,9 @@ class SatellyticsClient:
     # ------------------------------------------------------------------
     # API Keys
     # ------------------------------------------------------------------
-    def create_api_key(self) -> ApiKey | None:
+    def create_api_key(self, name: str) -> ApiKey | None:
         """Create a new API key and return it including the full key."""
-        data = self._request("POST", "/api-keys/")
+        data = self._request("POST", "/api-keys/", json={"name": name})
         return _from_dict(ApiKey, data)
 
     def list_api_keys(self) -> list[ApiKey | None]:

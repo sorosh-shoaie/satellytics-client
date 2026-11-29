@@ -12,7 +12,6 @@ from dotenv import load_dotenv
 
 import threading
 import typer
-import sys
 from rich.console import Console, Group
 from rich.live import Live
 from rich.progress import (
@@ -30,7 +29,14 @@ from .exceptions import SatellyticsError
 from .auth import save_token, load_token
 
 load_dotenv()
-app = typer.Typer()
+app = typer.Typer(
+    help=(
+        "Satellytics CLI — submit and manage satellite imagery processing requests.\n\n"
+        "After login, your access token is stored in ~/.satellytics/config.json and "
+        "used automatically so you don't need to log in for every command. "
+        "Run 'satellytics me' at any time to see who you're logged in as."
+    )
+)
 api_keys_app = typer.Typer(help="Manage API keys.")
 requests_app = typer.Typer(help="Manage processing requests.")
 downloads_app = typer.Typer(help="Download files and manifests.")
@@ -43,19 +49,13 @@ app.add_typer(download_jobs_app, name="download-jobs")
 app.add_typer(admin_app, name="admin")
 
 
-def _resolve_password(password: str | None, password_stdin: bool) -> str:
-    # Guard against non-str / non-bool values: when a Typer command is called
-    # directly in tests, unpassed options arrive as OptionInfo instances.
-    if password_stdin is True:
-        return sys.stdin.readline().rstrip("\n")
+def _resolve_password(password: str | None) -> str:
     if isinstance(password, str) and password:
         return password
     env = os.getenv("SATELLYTICS_PASSWORD")
     if env:
         return env
-    raise typer.BadParameter(
-        "Provide --password-stdin, --password, or SATELLYTICS_PASSWORD"
-    )
+    return typer.prompt("Password", hide_input=True)
 
 
 def get_client() -> SatellyticsClient:
@@ -143,16 +143,11 @@ def _run_and_print(func: Any) -> None:
 def login(
     email: str = typer.Option(..., "--email", help="Account email"),
     password: str | None = typer.Option(
-        None,
-        "--password",
-        help="Deprecated: prefer --password-stdin or SATELLYTICS_PASSWORD",
-    ),
-    password_stdin: bool = typer.Option(
-        False, "--password-stdin", help="Read the password from stdin"
+        None, "--password", help="Password (omit to be prompted)"
     ),
 ) -> None:
     """Log in and store the returned token."""
-    resolved_password = _resolve_password(password, password_stdin)
+    resolved_password = _resolve_password(password)
 
     def _run() -> Any:
         client = SatellyticsClient(email=email, password=resolved_password)
@@ -161,7 +156,11 @@ def login(
         token = getattr(client, "token", None) or getattr(client, "_token", None)
         if token:
             save_token(token)  # single write path -> 0600 enforced
-        return data
+
+        name = data.get("user", {}).get("name") or data.get("user", {}).get(
+            "email", email
+        )
+        return {"message": f"Logged in as {name}"}
 
     _run_and_print(_run)
 
@@ -171,16 +170,11 @@ def signup(
     name: str = typer.Option(..., "--name", help="Full name"),
     email: str = typer.Option(..., "--email", help="Account email"),
     password: str | None = typer.Option(
-        None,
-        "--password",
-        help="Deprecated: prefer --password-stdin or SATELLYTICS_PASSWORD",
-    ),
-    password_stdin: bool = typer.Option(
-        False, "--password-stdin", help="Read the password from stdin"
+        None, "--password", help="Password (omit to be prompted)"
     ),
 ) -> None:
     """Register a new user."""
-    resolved_password = _resolve_password(password, password_stdin)
+    resolved_password = _resolve_password(password)
 
     def _run() -> Any:
         client = SatellyticsClient()
@@ -216,6 +210,19 @@ def resend_verification(
 
 
 @app.command()
+def reset_password(
+    email: str = typer.Option(..., "--email", help="Account email"),
+) -> None:
+    """Request a password-reset email."""
+
+    def _run() -> Any:
+        client = SatellyticsClient()
+        return client.request_password_reset(email)
+
+    _run_and_print(_run)
+
+
+@app.command()
 def me() -> None:
     """Show the current authenticated user."""
 
@@ -229,33 +236,25 @@ def me() -> None:
     _run_and_print(_run)
 
 
-@app.command()
-def update_settings(
-    notify_on_approval: bool = typer.Option(
-        ..., "--notify-on-approval", help="Enable approval notifications"
-    ),
-) -> None:
-    """Update the current user's notification settings."""
-
-    def _run() -> Any:
-        client = get_client()
-        return client.update_settings(notify_on_approval)
-
-    _run_and_print(_run)
-
-
 # ---------------------------------------------------------------------------
 # API keys
 # ---------------------------------------------------------------------------
 @api_keys_app.command()
-def create() -> None:  # noqa: F811, type: ignore[no-redef]
+def create(
+    name: str = typer.Option(
+        ..., "--name", "-n", help="Human-readable name for the key"
+    ),
+) -> None:
     """Create a new API key."""
 
     def _run() -> Any:
         client = get_client()
-        return client.create_api_key()
+        return client.create_api_key(name=name)
 
     _run_and_print(_run)
+    Console(stderr=True).print(
+        "[yellow]Save this key — it will not be shown again.[/yellow]"
+    )
 
 
 @api_keys_app.command("list")
@@ -278,7 +277,7 @@ def revoke(
     def _run() -> Any:
         client = get_client()
         client.revoke_api_key(id)
-        return {"success": True}
+        return {"message": f"API key {id} has been revoked."}
 
     _run_and_print(_run)
 

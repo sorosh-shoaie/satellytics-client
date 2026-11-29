@@ -23,9 +23,12 @@ class ApiKey:
     """A Satellytics API key."""
 
     id: int
-    prefix: str
+    name: str
+    key_prefix: str
     created_at: datetime
-    key: str | None = None  # only present after creation
+    api_key: str | None = None  # only present after creation
+    last_used_at: datetime | None = None
+    expires_at: datetime | None = None
 
 
 @dataclass
