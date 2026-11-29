@@ -179,6 +179,9 @@ client.login("you@example.com", "your-password")
 # Email verification
 client.verify_email("verification-token")
 client.resend_verification("you@example.com")
+
+# Request a password-reset email
+client.request_password_reset("you@example.com")
 ```
 
 `login()` recognizes token fields named `token`, `access_token`, or
@@ -197,10 +200,10 @@ client.update_settings(notify_on_approval=False)
 ### API keys
 
 ```python
-created = client.create_api_key()
+created = client.create_api_key("my-key-name")
 if created is not None:
-    print(created.prefix)
-    print(created.key)
+    print(created.key_prefix)
+    print(created.api_key)
 
 for key in client.list_api_keys():
     if key is not None:
@@ -336,6 +339,7 @@ client.admin_get_audit_logs()
 client.admin_list_expired_requests()
 client.admin_delete_expired_files(42)
 client.admin_approve_request(42)
+client.admin_reprocess_request(42, confirm_overwrite=True)
 client.admin_update_user_role(user_id=7, role="admin")
 ```
 
@@ -361,9 +365,12 @@ Models are dataclasses in `satellytics.models`.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `id` | `int` | |
-| `prefix` | `str` | |
+| `name` | `str` | Human-readable label |
+| `key_prefix` | `str` | First characters of the key |
 | `created_at` | `datetime` | |
-| `key` | `str \| None` | Full key, only after creation |
+| `api_key` | `str \| None` | Full key, only present after creation |
+| `last_used_at` | `datetime \| None` | |
+| `expires_at` | `datetime \| None` | |
 
 ### `ProcessingRequest`
 
@@ -372,14 +379,17 @@ Models are dataclasses in `satellytics.models`.
 | `id` | `int` | |
 | `status` | `str` | See request statuses below |
 | `purpose` | `str` | |
-| `area_of_interest` | `list[str]` | |
+| `area_of_interest` | `str` | Sentinel-2 tile ID |
 | `date_from` | `date` | |
 | `date_to` | `date` | |
-| `band` | `list[str]` | |
-| `params` | `dict` | |
-| `gapfilling_model` | `str` | |
-| `created_at` | `datetime` | |
-| `completed_at` | `datetime \| None` | |
+| `band` | `str` | |
+| `available_products` | `int` | Defaults to `0` |
+| `total_products` | `int` | Defaults to `0` |
+| `gain_percentage` | `float` | Defaults to `0.0` |
+| `approved_for_processing` | `bool` | Defaults to `False` |
+| `user_id` | `int \| None` | |
+| `name` | `str \| None` | Optional label |
+| `email` | `str \| None` | Optional notification address |
 
 Request statuses:
 
@@ -486,14 +496,14 @@ satellytics --help
 | `verify-email` | Verify an email with a verification token |
 | `resend-verification` | Request a new verification email |
 | `me` | Show the current authenticated user |
-| `update-settings` | Update notification settings |
+| `reset-password` | Request a password-reset email |
 
 Subcommand groups:
 
 - `api-keys`
 - `requests`
 - `download`
-- `download-jobs`
+- `admin`
 
 ### Authentication commands
 
@@ -509,8 +519,8 @@ satellytics login \
 
 satellytics verify-email --token "verification-token"
 satellytics resend-verification --email you@example.com
+satellytics reset-password --email you@example.com
 satellytics me
-satellytics update-settings --no-notify-on-approval
 ```
 
 `login` persists the token in:
@@ -525,7 +535,7 @@ is not set.
 ### API-key commands
 
 ```bash
-satellytics api-keys create
+satellytics api-keys create --name "my-key"
 satellytics api-keys list
 satellytics api-keys revoke --id 7
 ```
@@ -548,11 +558,8 @@ Other request commands:
 ```bash
 satellytics requests list
 satellytics requests get --id 42
-satellytics requests update --id 42 --purpose "Updated purpose"
-satellytics requests delete --id 42
 satellytics requests coverage --id 42
 satellytics requests select --id 42
-satellytics requests process --id 42
 ```
 
 ### Download commands
@@ -560,19 +567,8 @@ satellytics requests process --id 42
 ```bash
 satellytics download manifest --id 42 --format json
 satellytics download file --id 42 --date "2024-03-04" --output "file.tif"
+satellytics download files --id 42 --output-dir downloads/
 satellytics download url --id 42 --date "2024-03-04"
-```
-
-### Download-job commands
-
-```bash
-satellytics download-jobs create \
-  --id 42 \
-  --date-from "2024-01-01" \
-  --date-to "2024-12-31"
-
-satellytics download-jobs status --id 42 --job-id 7
-satellytics download-jobs list --id 42
 ```
 
 CLI output is indented JSON. Errors are printed as JSON with an `error`
@@ -590,6 +586,7 @@ object and the command exits with status `1`.
 | `login(email, password)` | `POST /auth/login` |
 | `verify_email(token)` | `POST /users/verify-email` |
 | `resend_verification(email)` | `POST /users/resend-verification` |
+| `request_password_reset(email)` | `POST /auth/request-password-reset` |
 | `get_current_user()` | `GET /users/me` |
 | `update_settings(notify_on_approval)` | `PATCH /users/me/settings` |
 
@@ -613,7 +610,6 @@ object and the command exits with status `1`.
 | `run_coverage_analysis(request_id)` | `GET /requests/{id}/coverage-analysis` |
 | `select_for_processing(request_id)` | `POST /requests/{id}/select-for-processing` |
 | `submit_for_processing(request_id)` | `POST /requests/{id}/process` |
-| `area_of_interest` | `list[str]` | Sentinel-2 tile IDs matching `^T[0-6][0-9][A-Z]{3}$` |
 
 ### Downloads and download jobs
 
@@ -639,6 +635,7 @@ polls `get_download_job()` until the job reaches a terminal status.
 | `admin_list_expired_requests()` | `GET /admin/requests/expired` |
 | `admin_delete_expired_files(request_id)` | `DELETE /admin/requests/{id}/expired-files` |
 | `admin_approve_request(request_id)` | `POST /admin/{id}/approve` |
+| `admin_reprocess_request(request_id, confirm_overwrite)` | `POST /admin/{id}/reprocess` |
 | `admin_update_user_role(user_id, role)` | `PATCH /admin/users/{id}/role` |
 
 ---
