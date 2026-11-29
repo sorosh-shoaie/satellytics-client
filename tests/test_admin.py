@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 
 import responses
+from typer.testing import CliRunner
 
+from satellytics.cli import app
 from satellytics.client import SatellyticsClient
+
+_runner = CliRunner()
 
 BASE_URL = "https://example.test/api"
 
@@ -126,6 +130,90 @@ class TestAdminApproveRequest:
         assert responses.calls[0].request.body in (None, b"", "")
 
 
+class TestAdminReprocessRequest:
+    @responses.activate
+    def test_preview_when_confirm_overwrite_false(self) -> None:
+        responses.post(
+            f"{BASE_URL}/admin/42/reprocess",
+            json={
+                "action": "preview",
+                "request_id": 42,
+                "current_status": "completed",
+                "completed_at": "2026-11-01T10:00:00",
+                "would_reset_to": "approved_for_processing",
+                "warning": "Request 42 (currently 'completed') will be reset...",
+            },
+            status=200,
+        )
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        result = client.admin_reprocess_request(42)
+
+        assert result["action"] == "preview"
+        assert result["request_id"] == 42
+        assert result["current_status"] == "completed"
+        assert result["would_reset_to"] == "approved_for_processing"
+        assert responses.calls[0].request.method == "POST"
+        assert _json_payload(responses.calls) == {"confirm_overwrite": False}
+
+    @responses.activate
+    def test_requeued_when_confirm_overwrite_true(self) -> None:
+        responses.post(
+            f"{BASE_URL}/admin/42/reprocess",
+            json={
+                "action": "requeued",
+                "request_id": 42,
+                "previous_status": "completed",
+                "new_status": "approved_for_processing",
+                "reprocess_count": 1,
+            },
+            status=200,
+        )
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        result = client.admin_reprocess_request(42, confirm_overwrite=True)
+
+        assert result["action"] == "requeued"
+        assert result["new_status"] == "approved_for_processing"
+        assert result["reprocess_count"] == 1
+        assert _json_payload(responses.calls) == {"confirm_overwrite": True}
+
+    @responses.activate
+    def test_sends_bearer_token(self) -> None:
+        responses.post(
+            f"{BASE_URL}/admin/7/reprocess",
+            json={"action": "preview"},
+            status=200,
+        )
+
+        client = SatellyticsClient(base_url=BASE_URL, token="my-token")
+        client.admin_reprocess_request(7)
+
+        assert responses.calls[0].request.headers["Authorization"] == "Bearer my-token"
+
+    @responses.activate
+    def test_raises_on_invalid_state(self) -> None:
+        from satellytics.exceptions import SatellyticsValidationError
+
+        responses.post(
+            f"{BASE_URL}/admin/99/reprocess",
+            json={"error": {"code": "INVALID_REQUEST_STATE", "message": "Not allowed"}},
+            status=409,
+        )
+
+        client = SatellyticsClient(base_url=BASE_URL, token="test-token")
+        try:
+            client.admin_reprocess_request(99, confirm_overwrite=True)
+            assert False, "expected exception"
+        except SatellyticsValidationError:
+            pass
+        except Exception as exc:
+            # 409 maps to base SatellyticsError — accept either
+            from satellytics.exceptions import SatellyticsError
+
+            assert isinstance(exc, SatellyticsError)
+
+
 class TestAdminUpdateUserRole:
     @responses.activate
     def test_admin_update_user_role_patches_with_role_body(self) -> None:
@@ -154,3 +242,69 @@ class TestAdminUpdateUserRole:
         client.admin_update_user_role(7, "user")
 
         assert _json_payload(responses.calls) == {"role": "user"}
+
+
+# ---------------------------------------------------------------------------
+# CLI: admin reprocess
+# ---------------------------------------------------------------------------
+class TestAdminReprocessCli:
+    @responses.activate
+    def test_cli_preview_without_confirm(self, monkeypatch) -> None:
+        monkeypatch.setenv("SATELLYTICS_API_TOKEN", "test-token")
+        responses.post(
+            "https://api.satellytics.eu/api/v1/admin/42/reprocess",
+            json={
+                "action": "preview",
+                "request_id": 42,
+                "current_status": "completed",
+                "completed_at": "2026-11-01T10:00:00",
+                "would_reset_to": "approved_for_processing",
+                "warning": "Request 42 will be reset...",
+            },
+            status=200,
+        )
+
+        result = _runner.invoke(app, ["admin", "reprocess", "--id", "42"])
+
+        assert result.exit_code == 0
+        output = json.loads(result.output)
+        assert output["action"] == "preview"
+        assert _json_payload(responses.calls) == {"confirm_overwrite": False}
+
+    @responses.activate
+    def test_cli_requeue_with_confirm(self, monkeypatch) -> None:
+        monkeypatch.setenv("SATELLYTICS_API_TOKEN", "test-token")
+        responses.post(
+            "https://api.satellytics.eu/api/v1/admin/42/reprocess",
+            json={
+                "action": "requeued",
+                "request_id": 42,
+                "previous_status": "completed",
+                "new_status": "approved_for_processing",
+                "reprocess_count": 2,
+            },
+            status=200,
+        )
+
+        result = _runner.invoke(app, ["admin", "reprocess", "--id", "42", "--confirm"])
+
+        assert result.exit_code == 0
+        output = json.loads(result.output)
+        assert output["action"] == "requeued"
+        assert output["reprocess_count"] == 2
+        assert _json_payload(responses.calls) == {"confirm_overwrite": True}
+
+    @responses.activate
+    def test_cli_exits_nonzero_on_error(self, monkeypatch) -> None:
+        monkeypatch.setenv("SATELLYTICS_API_TOKEN", "test-token")
+        responses.post(
+            "https://api.satellytics.eu/api/v1/admin/99/reprocess",
+            json={"error": {"code": "INVALID_REQUEST_STATE", "message": "Not allowed"}},
+            status=409,
+        )
+
+        result = _runner.invoke(app, ["admin", "reprocess", "--id", "99", "--confirm"])
+
+        assert result.exit_code == 1
+        output = json.loads(result.output)
+        assert "error" in output
