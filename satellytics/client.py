@@ -433,9 +433,13 @@ class SatellyticsClient:
         """Delete a processing request."""
         return self._request("DELETE", f"/requests/{request_id}")
 
-    def run_coverage_analysis(self, request_id: int) -> dict:
+    def run_coverage_analysis(
+        self, request_id: int, timeout: float | tuple[float, float] | None = (10, 300)
+    ) -> dict:
         """Run a coverage analysis for a request and return the raw result."""
-        return self._request("GET", f"/requests/{request_id}/coverage-analysis")
+        return self._request(
+            "GET", f"/requests/{request_id}/coverage-analysis", timeout=timeout
+        )
 
     def select_for_processing(self, request_id: int) -> Any:
         """Mark a request as selected for processing."""
@@ -693,6 +697,29 @@ class SatellyticsClient:
     def admin_approve_request(self, request_id: int) -> Any:
         """Approve a request for processing (admin only)."""
         return self._request("POST", f"/admin/{request_id}/approve")
+
+    def admin_reprocess_request(
+        self, request_id: int, *, confirm_overwrite: bool = False
+    ) -> Any:
+        """Requeue a completed or failed request for reprocessing (admin only).
+
+        Call with ``confirm_overwrite=False`` (the default) to get a dry-run
+        preview of what would change without touching the database.  Pass
+        ``confirm_overwrite=True`` to actually reset the request status to
+        ``approved_for_processing`` so the worker picks it up again.
+
+        Parameters
+        ----------
+        request_id:
+            ID of the request to reprocess.
+        confirm_overwrite:
+            Must be ``True`` to apply changes.  ``False`` returns a preview.
+        """
+        return self._request(
+            "POST",
+            f"/admin/{request_id}/reprocess",
+            json={"confirm_overwrite": confirm_overwrite},
+        )
 
     def admin_update_user_role(self, user_id: int, role: str) -> Any:
         """Update a user's role to ``user`` or ``admin`` (admin only)."""

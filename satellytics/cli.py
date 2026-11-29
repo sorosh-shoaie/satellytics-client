@@ -368,12 +368,15 @@ def delete(
 @requests_app.command()
 def coverage(
     id: int = typer.Option(..., "--id", help="Request ID"),
+    timeout: int = typer.Option(
+        300, "--timeout", help="Read timeout in seconds (default 300)"
+    ),
 ) -> None:
     """Run a coverage analysis for a request."""
 
     def _run() -> Any:
         client = get_client()
-        return client.run_coverage_analysis(id)
+        return client.run_coverage_analysis(id, timeout=(10, timeout))
 
     _run_and_print(_run)
 
@@ -686,6 +689,28 @@ def admin_approve_request(
     def _run() -> Any:
         client = get_client()
         return client.admin_approve_request(id)
+
+    _run_and_print(_run)
+
+
+@admin_app.command("reprocess")
+def admin_reprocess_request(
+    id: int = typer.Option(..., "--id", help="Request ID to reprocess"),
+    confirm: bool = typer.Option(
+        False,
+        "--confirm",
+        help="Actually apply the reset. Omit to see a dry-run preview first.",
+    ),
+) -> None:
+    """Reprocess a completed or failed request (admin only).
+
+    Without --confirm, prints a preview of what would change and exits.
+    Pass --confirm to reset the request to approved_for_processing.
+    """
+
+    def _run() -> Any:
+        client = get_client()
+        return client.admin_reprocess_request(id, confirm_overwrite=confirm)
 
     _run_and_print(_run)
 

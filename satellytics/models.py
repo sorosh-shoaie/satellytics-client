@@ -41,6 +41,7 @@ class ProcessingRequest:
     band: list[str]
     params: dict = field(default_factory=dict)
     gapfilling_model: str | None = "forward_fill"
+    reprocess_count: int = 0
     created_at: datetime | None = None
     completed_at: datetime | None = None
 
