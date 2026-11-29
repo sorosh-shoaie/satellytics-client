@@ -40,12 +40,10 @@ app = typer.Typer(
 api_keys_app = typer.Typer(help="Manage API keys.")
 requests_app = typer.Typer(help="Manage processing requests.")
 downloads_app = typer.Typer(help="Download files and manifests.")
-download_jobs_app = typer.Typer(help="Manage download jobs.")
 admin_app = typer.Typer(help="Admin operations (admin role required).")
 app.add_typer(api_keys_app, name="api-keys")
 app.add_typer(requests_app, name="requests")
 app.add_typer(downloads_app, name="download")
-app.add_typer(download_jobs_app, name="download-jobs")
 app.add_typer(admin_app, name="admin")
 
 
@@ -333,38 +331,6 @@ def get(
 
 
 @requests_app.command()
-def update(
-    id: int = typer.Option(..., "--id", help="Request ID"),
-    purpose: str | None = typer.Option(
-        None, "--purpose", help="New purpose for the request"
-    ),
-) -> None:
-    """Update a processing request."""
-
-    def _run() -> Any:
-        client = get_client()
-        if purpose is not None:
-            return client.update_request(id, purpose=purpose)
-        return client.update_request(id)
-
-    _run_and_print(_run)
-
-
-@requests_app.command()
-def delete(
-    id: int = typer.Option(..., "--id", help="Request ID"),
-) -> None:
-    """Delete a processing request."""
-
-    def _run() -> Any:
-        client = get_client()
-        client.delete_request(id)
-        return {"success": True}
-
-    _run_and_print(_run)
-
-
-@requests_app.command()
 def coverage(
     id: int = typer.Option(..., "--id", help="Request ID"),
     timeout: int = typer.Option(
@@ -389,19 +355,6 @@ def select(
     def _run() -> Any:
         client = get_client()
         return client.select_for_processing(id)
-
-    _run_and_print(_run)
-
-
-@requests_app.command()
-def process(
-    id: int = typer.Option(..., "--id", help="Request ID"),
-) -> None:
-    """Submit a request for processing."""
-
-    def _run() -> Any:
-        client = get_client()
-        return client.submit_for_processing(id)
 
     _run_and_print(_run)
 
@@ -489,7 +442,7 @@ def download_file(
     _run_and_print(_run)
 
 
-@downloads_app.command("all")
+@downloads_app.command("files")
 def download_all(
     id: int = typer.Option(..., "--id", help="Request ID"),
     output_dir: str = typer.Option(..., "--output-dir", help="Directory to save files"),
@@ -499,16 +452,34 @@ def download_all(
         "--skip-existing/--no-skip-existing",
         help="Skip files that already exist on disk",
     ),
+    date_from: str | None = typer.Option(
+        None,
+        "--date-from",
+        help="Only download files on or after this date (YYYY-MM-DD)",
+    ),
+    date_to: str | None = typer.Option(
+        None,
+        "--date-to",
+        help="Only download files on or before this date (YYYY-MM-DD)",
+    ),
     quiet: bool = typer.Option(False, "--quiet", help="Suppress progress bar"),
 ) -> None:
-    """Download all files for a request from the manifest in parallel."""
+    """Download files for a request in parallel.
+
+    Downloads all files by default. Use --date-from and/or --date-to to limit by date range.
+    """
 
     def _run() -> Any:
         client = get_client()
 
         if quiet:
             result = client.download_all(
-                id, output_dir=output_dir, workers=workers, skip_existing=skip_existing
+                id,
+                output_dir=output_dir,
+                workers=workers,
+                skip_existing=skip_existing,
+                date_from=date_from,
+                date_to=date_to,
             )
             return {"downloaded": result}
 
@@ -532,6 +503,9 @@ def download_all(
 
         file_tasks: dict[str, Any] = {}
         _lock = threading.Lock()
+
+        def _on_begin(total_files: int) -> None:
+            overall_progress.update(overall_task, total=total_files)
 
         def _on_file_start(filename: str, total_bytes: int | None) -> Any:
             task = per_file_progress.add_task(filename, total=total_bytes)
@@ -562,6 +536,9 @@ def download_all(
                 output_dir=output_dir,
                 workers=workers,
                 skip_existing=skip_existing,
+                date_from=date_from,
+                date_to=date_to,
+                on_begin=_on_begin,
                 on_progress=_on_progress,
                 on_file_start=_on_file_start,
             )
@@ -581,51 +558,6 @@ def download_url(
     def _run() -> Any:
         client = get_client()
         return client.get_download_url(id, date)
-
-    _run_and_print(_run)
-
-
-# ---------------------------------------------------------------------------
-# Download Jobs
-# ---------------------------------------------------------------------------
-@download_jobs_app.command()
-def create(  # noqa: F811, type: ignore[no-redef]
-    id: int = typer.Option(..., "--id", help="Request ID"),
-    date_from: str = typer.Option(..., "--date-from", help="Start date"),
-    date_to: str = typer.Option(..., "--date-to", help="End date"),
-) -> None:
-    """Create a download job for a request."""
-
-    def _run() -> Any:
-        client = get_client()
-        return client.create_download_job(id, date_from=date_from, date_to=date_to)
-
-    _run_and_print(_run)
-
-
-@download_jobs_app.command()
-def status(
-    id: int = typer.Option(..., "--id", help="Request ID"),
-    job_id: int = typer.Option(..., "--job-id", help="Download job ID"),
-) -> None:
-    """Get a download job by ID."""
-
-    def _run() -> Any:
-        client = get_client()
-        return client.get_download_job(id, job_id)
-
-    _run_and_print(_run)
-
-
-@download_jobs_app.command("list")
-def list_download_jobs(
-    id: int = typer.Option(..., "--id", help="Request ID"),
-) -> None:
-    """List download jobs for a request."""
-
-    def _run() -> Any:
-        client = get_client()
-        return client.list_download_jobs(id)
 
     _run_and_print(_run)
 
