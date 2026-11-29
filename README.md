@@ -17,9 +17,8 @@ for interacting with the same API without writing Python.
 
 - Automatic bearer-token handling for API keys and login tokens
 - Automatic login using email/password credentials when no token is present
-- Typed dataclass models for users, API keys, processing requests, and download jobs
+- Typed dataclass models for users, API keys, and processing requests
 - Streaming file downloads
-- Download-job polling with configurable interval and timeout
 - Built-in CLI with persistent login-token storage
 - Consistent exception hierarchy for HTTP and API errors
 
@@ -193,8 +192,6 @@ client.request_password_reset("you@example.com")
 user = client.get_current_user()
 if user is not None:
     print(user.email, user.role, user.total_explorations)
-
-client.update_settings(notify_on_approval=False)
 ```
 
 ### API keys
@@ -207,7 +204,7 @@ if created is not None:
 
 for key in client.list_api_keys():
     if key is not None:
-        print(key.id, key.prefix)
+        print(key.id, key.key_prefix)
 
 client.revoke_api_key(api_key_id=created.id)
 ```
@@ -218,7 +215,6 @@ client.revoke_api_key(api_key_id=created.id)
 from datetime import date
 
 request = client.create_request(
-    purpose="Agricultural monitoring",
     area_of_interest=["T33UXP"],   # Sentinel-2 tile ID, not WKT
     date_from=date(2024, 1, 1),
     date_to="2024-12-31",
@@ -245,18 +241,11 @@ requests_list = client.list_requests()
 # Get one request
 request = client.get_request(42)
 
-# Update fields
-request = client.update_request(42, purpose="Updated purpose")
-
 # Coverage analysis
 coverage = client.run_coverage_analysis(42)
 
 # Move through the processing workflow
 client.select_for_processing(42)
-client.submit_for_processing(42)
-
-# Delete
-client.delete_request(42)
 ```
 
 ### Available files and manifests
@@ -295,37 +284,20 @@ info = client.get_download_url(42, "2024-03-04")
 print(info["url"])
 ```
 
-### Download jobs
+### Download all files
+
+Downloads all files for a request in parallel. Use `date_from` / `date_to` to limit by date range.
 
 ```python
-job = client.create_download_job(
+downloaded = client.download_all(
     request_id=42,
+    output_dir="downloads/",
+    workers=4,
+    skip_existing=True,
     date_from="2024-01-01",
     date_to="2024-12-31",
-    filenames=["a.tif", "b.tif"],
 )
-
-if job is not None:
-    print(job.id, job.status)
-
-    # Block until the job is completed, failed, or completed_with_errors
-    finished = client.wait_for_download_job(
-        request_id=42,
-        job_id=job.id,
-        poll_interval=5,
-        timeout=300,
-    )
-    print(finished.status, finished.archive_path)
-```
-
-Terminal job statuses are `completed`, `failed`, and
-`completed_with_errors`.
-
-Other download-job methods:
-
-```python
-job = client.get_download_job(42, job_id)
-jobs = client.list_download_jobs(42)
+print(downloaded)  # list of saved file paths
 ```
 
 ### Admin methods
@@ -378,7 +350,6 @@ Models are dataclasses in `satellytics.models`.
 | --- | --- | --- |
 | `id` | `int` | |
 | `status` | `str` | See request statuses below |
-| `purpose` | `str` | |
 | `area_of_interest` | `str` | Sentinel-2 tile ID |
 | `date_from` | `date` | |
 | `date_to` | `date` | |
@@ -399,41 +370,6 @@ Request statuses:
 - `processing`
 - `completed`
 - `expired`
-
-### `DownloadJobFile`
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `file_date` | `date` | |
-| `filename` | `str` | |
-| `size_mb` | `float` | |
-| `status` | `str` | `pending`, `running`, `downloaded`, or `failed` |
-| `error` | `str \| None` | |
-
-### `DownloadJob`
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `id` | `int` | |
-| `request_id` | `int` | |
-| `status` | `str` | See download-job statuses below |
-| `created_at` | `datetime` | |
-| `updated_at` | `datetime` | |
-| `files` | `list[DownloadJobFile]` | |
-| `date_from` | `date \| None` | |
-| `date_to` | `date \| None` | |
-| `filenames` | `list[str] \| None` | |
-| `archive_path` | `str \| None` | |
-| `error` | `str \| None` | |
-
-Download-job statuses:
-
-- `pending`
-- `running`
-- `downloaded`
-- `failed`
-- `completed`
-- `completed_with_errors`
 
 ---
 
@@ -546,7 +482,6 @@ Create a request:
 
 ```bash
 satellytics requests create \
-  --purpose "Agricultural monitoring" \
   --tile "T33UXP" \
   --date-from "2024-01-01" \
   --date-to "2024-12-31" \
@@ -571,6 +506,22 @@ satellytics download files --id 42 --output-dir downloads/
 satellytics download url --id 42 --date "2024-03-04"
 ```
 
+### Admin commands
+
+All admin commands require an admin-authenticated token.
+
+```bash
+satellytics admin list-requests
+satellytics admin audit-logs
+satellytics admin expired-requests
+satellytics admin delete-expired-files --id 42
+satellytics admin approve --id 42
+satellytics admin reprocess --id 42 [--confirm]
+satellytics admin update-user-role --user-id 7 --role admin
+```
+
+`reprocess` without `--confirm` prints a dry-run preview. Pass `--confirm` to actually reset the request to `approved_for_processing`.
+
 CLI output is indented JSON. Errors are printed as JSON with an `error`
 object and the command exits with status `1`.
 
@@ -588,13 +539,12 @@ object and the command exits with status `1`.
 | `resend_verification(email)` | `POST /users/resend-verification` |
 | `request_password_reset(email)` | `POST /auth/request-password-reset` |
 | `get_current_user()` | `GET /users/me` |
-| `update_settings(notify_on_approval)` | `PATCH /users/me/settings` |
 
 ### API keys
 
 | Method | HTTP endpoint |
 | --- | --- |
-| `create_api_key()` | `POST /api-keys/` |
+| `create_api_key(name)` | `POST /api-keys/` |
 | `list_api_keys()` | `GET /api-keys/` |
 | `revoke_api_key(api_key_id)` | `DELETE /api-keys/{id}` |
 
@@ -605,26 +555,17 @@ object and the command exits with status `1`.
 | `create_request(...)` | `POST /requests/` |
 | `list_requests()` | `GET /requests/` |
 | `get_request(request_id)` | `GET /requests/{id}` |
-| `update_request(request_id, **updates)` | `PUT /requests/{id}` |
-| `delete_request(request_id)` | `DELETE /requests/{id}` |
 | `run_coverage_analysis(request_id)` | `GET /requests/{id}/coverage-analysis` |
 | `select_for_processing(request_id)` | `POST /requests/{id}/select-for-processing` |
-| `submit_for_processing(request_id)` | `POST /requests/{id}/process` |
 
-### Downloads and download jobs
+### Downloads
 
 | Method | HTTP endpoint |
 | --- | --- |
-| `list_available_files(request_id)` | `GET /requests/{id}/available-files` |
 | `download_manifest(request_id, format="json")` | `GET /requests/{id}/download` |
 | `download_file(request_id, date, output_path)` | `GET /requests/{id}/download/{date}` |
+| `download_all(request_id, output_dir, ...)` | `GET /requests/{id}/available-files` + per-file |
 | `get_download_url(request_id, date)` | `GET /requests/{id}/download-url/{date}` |
-| `create_download_job(request_id, ...)` | `POST /requests/{id}/download-jobs` |
-| `get_download_job(request_id, job_id)` | `GET /requests/{id}/download-jobs/{job_id}` |
-| `list_download_jobs(request_id)` | `GET /requests/{id}/download-jobs` |
-
-`wait_for_download_job(request_id, job_id, poll_interval=5, timeout=None)`
-polls `get_download_job()` until the job reaches a terminal status.
 
 ### Admin
 
