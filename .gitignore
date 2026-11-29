@@ -23,3 +23,5 @@ dist/
 .vscode/
 .idea/
 .DS_Store
+coverage.xml
+test-results.xml
