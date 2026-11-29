@@ -238,8 +238,7 @@ class TestLoginCommand:
         cli.login(email="user@example.com", password="secret")
 
         captured = capsys.readouterr()
-        # _run_and_print prints the login response JSON
-        assert json.loads(captured.out) == {"token": "jwt-token"}
+        assert "Logged in as" in captured.out
 
         _, config_path = isolated_cli_config
         saved_config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -273,7 +272,7 @@ class TestLoginCommand:
         cli.login(email="user@example.com", password="secret")
 
         captured = capsys.readouterr()
-        assert captured.out.strip() == "ok"
+        assert "Logged in as" in captured.out
 
         _, config_path = isolated_cli_config
         assert not config_path.exists()

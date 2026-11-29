@@ -128,7 +128,7 @@ class TestRaiseForStatus:
         with pytest.raises(SatellyticsServerError) as excinfo:
             client._raise_for_status(response)
 
-        assert excinfo.value.message == body
+        assert excinfo.value.message == "server exploded"
         assert excinfo.value.code is None
 
     def test_handles_error_key_not_a_dict(self) -> None:

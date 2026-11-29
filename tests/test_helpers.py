@@ -151,9 +151,10 @@ class TestFromDict:
             ApiKey,
             {
                 "id": 1,
-                "prefix": "sat_abc",
+                "name": "test-key",
+                "key_prefix": "sat_abc",
                 "created_at": None,
-                "key": "full-key",
+                "api_key": "full-key",
             },
         )
         assert api_key.created_at is None
